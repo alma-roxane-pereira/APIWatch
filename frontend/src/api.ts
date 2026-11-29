@@ -1,0 +1,83 @@
+/** Typed client for the APIWatch backend. */
+
+import type { Endpoint, EndpointCreate } from './types'
+
+const BASE = '/api'
+
+/**
+ * Error carrying the HTTP status so callers can distinguish failure kinds.
+ *
+ * The status field is declared and assigned explicitly rather than written as
+ * a constructor parameter property: parameter properties emit runtime code
+ * from a type annotation, which the erasableSyntaxOnly compiler option
+ * disallows.
+ */
+export class ApiError extends Error {
+  readonly status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+/**
+ * Read a validation or error message out of a failed response.
+ *
+ * FastAPI returns a string detail for errors raised with HTTPException, and an
+ * array of per-field objects for request validation failures. Both shapes are
+ * flattened into one readable message.
+ */
+async function errorMessage(response: Response): Promise<string> {
+  let detail: unknown
+  try {
+    detail = (await response.json())?.detail
+  } catch {
+    return `Request failed with status ${response.status}`
+  }
+
+  if (typeof detail === 'string') return detail
+
+  if (Array.isArray(detail)) {
+    return detail
+      .map((item) => {
+        const field = Array.isArray(item?.loc)
+          ? item.loc.filter((part: unknown) => part !== 'body').join('.')
+          : ''
+        return field ? `${field}: ${item.msg}` : item.msg
+      })
+      .join('; ')
+  }
+
+  return `Request failed with status ${response.status}`
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${BASE}${path}`, {
+    headers: { 'Content-Type': 'application/json' },
+    ...init,
+  })
+
+  if (!response.ok) {
+    throw new ApiError(await errorMessage(response), response.status)
+  }
+
+  // 204 No Content has an empty body, so parsing it as JSON would throw.
+  if (response.status === 204) return undefined as T
+
+  return response.json() as Promise<T>
+}
+
+export const api = {
+  listEndpoints: () => request<Endpoint[]>('/endpoints'),
+
+  createEndpoint: (payload: EndpointCreate) =>
+    request<Endpoint>('/endpoints', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteEndpoint: (id: number) =>
+    request<void>(`/endpoints/${id}`, { method: 'DELETE' }),
+}
