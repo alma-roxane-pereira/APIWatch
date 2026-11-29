@@ -20,6 +20,8 @@ from .config import settings
 # environment was silently ignored: the setting existed, was documented, and
 # did nothing. The documented route to PostgreSQL would not have worked.
 DATABASE_URL = settings.database_url
+
+
 def configure_sqlite(target: Engine) -> Engine:
     """Enable foreign key enforcement on every connection of an engine.
 

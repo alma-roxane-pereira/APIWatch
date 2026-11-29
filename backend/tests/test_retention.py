@@ -117,3 +117,78 @@ class TestSchedulerRegistration:
         monkeypatch.setattr(settings, "retention_days", 0)
         scheduler = create_scheduler()
         assert PURGE_JOB_ID not in {job.id for job in scheduler.get_jobs()}
+
+
+class TestTheScheduledJobActuallyRuns:
+    """The tests above call purge_old_results directly, which is why they all
+    passed while the scheduled job was completely broken.
+
+    `purge_old_results` was never imported into scheduler.py, so `_purge_tick`
+    raised NameError on every run - and the job's own `except Exception`
+    swallowed it and logged a line nobody read. Registration was tested; the
+    wiring between the registration and the function was not.
+
+    This is the same shape as BUG-003, BUG-007 and BUG-011: the test exercised
+    the piece, not the connection to it. These tests run the job the scheduler
+    would actually call.
+    """
+
+    @pytest.mark.anyio
+    async def test_the_job_runs_without_raising(self, monkeypatch):
+        """Would have failed with NameError before the import was added."""
+        from app.scheduler import _purge_tick
+
+        monkeypatch.setattr(settings, "retention_days", 90)
+        await _purge_tick()  # No exception.
+
+    @pytest.mark.anyio
+    async def test_the_job_actually_deletes(self, db_session, endpoint, monkeypatch):
+        """Proves the job reaches the function, not merely that it exists.
+
+        The job opens its own session through SessionLocal, so the test binds
+        SessionLocal to this test's engine; otherwise the job would purge the
+        real database and this would assert nothing about it.
+        """
+        from app import scheduler
+
+        add_result(db_session, endpoint.id, days_ago=500)
+        add_result(db_session, endpoint.id, days_ago=1)
+        db_session.commit()
+
+        monkeypatch.setattr(settings, "retention_days", 90)
+        monkeypatch.setattr(scheduler, "SessionLocal", lambda: db_session)
+
+        await scheduler._purge_tick()
+
+        remaining = db_session.query(MonitoringResult).all()
+        assert len(remaining) == 1, "the scheduled job did not delete the old row"
+
+    @pytest.mark.anyio
+    async def test_a_programming_error_is_re_raised_not_swallowed(self, monkeypatch):
+        """A missing name must be loud.
+
+        Retrying a NameError hourly forever cannot succeed, and swallowing it
+        is exactly how this went unnoticed. Transient failures are still
+        caught; this asserts the two are told apart.
+        """
+        from app import scheduler
+
+        def broken():
+            raise NameError("name 'purge_old_results' is not defined")
+
+        monkeypatch.setattr(scheduler, "_purge_in_session", broken)
+
+        with pytest.raises(NameError):
+            await scheduler._purge_tick()
+
+    @pytest.mark.anyio
+    async def test_a_transient_error_is_still_swallowed(self, monkeypatch):
+        """A locked database must not stop monitoring."""
+        from app import scheduler
+
+        def locked():
+            raise OSError("database is locked")
+
+        monkeypatch.setattr(scheduler, "_purge_in_session", locked)
+
+        await scheduler._purge_tick()  # Logged, not raised.

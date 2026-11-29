@@ -50,7 +50,8 @@ monitoring tool must not have is a silent one.
 **Hardening.** A single operator account with a bcrypt-hashed password and
 signed tokens. An SSRF guard that refuses private and link-local destinations.
 Rate limits on the two routes that cost something to call. A retention policy
-so check history does not grow without bound.
+so check history does not grow without bound - which did nothing at all for a
+day, because of a missing import its own error handler swallowed (BUG-018).
 
 ---
 
@@ -98,7 +99,7 @@ without authentication on a machine only you can reach, set
 cd backend && pytest
 ```
 
-434 tests, about 14 seconds. They run against an in-memory SQLite database and
+438 tests, about 20 seconds. They run against an in-memory SQLite database and
 a mock HTTP transport, so no network access and no real waiting.
 
 Every test runs through real authentication: the shared client holds a token
@@ -131,15 +132,15 @@ backend/
     rate_limit.py    Limits on the two expensive routes
     alerting.py      Queueing and delivering incident alerts
     routers/         HTTP layer only
-  tests/             434 tests
+  tests/             438 tests
 frontend/src/
   App.tsx            Composition and data loading
   api.ts             The only module that knows the backend exists
   components/        Dashboard, incident list and detail, diagnosis, login
 docs/
   architecture.md    How it fits together, and what is missing
-  bug-journal.md     17 defects, each with its root cause
-  code-review-log.md 16 review findings, including the ones I caused
+  bug-journal.md     18 defects, each with its root cause
+  code-review-log.md 17 review findings, including the ones I caused
   qa-report.md       Test strategy, what is verified, what is not
 ```
 

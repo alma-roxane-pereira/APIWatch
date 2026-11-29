@@ -4,7 +4,7 @@ What is tested, how, and where the coverage is thin. Written to be useful to
 somebody deciding whether to trust this code, which means the gaps matter more
 than the totals.
 
-**Status:** 434 tests, all passing, about 14 seconds.
+**Status:** 438 tests, all passing, about 20 seconds.
 
 ---
 
@@ -99,7 +99,7 @@ and it catches it by measurement rather than by inspection.
 | Monitoring / checks | 36 | **Medium-high** | Every failure classification covered. Real network conditions are not. |
 | Endpoints CRUD | 16 | **High** | Validation bounds, not-found, cascade delete. |
 | Rate limiting | 14 | **Medium-high** | Includes a 100-thread concurrency test proving the lock holds. Window expiry is tested with a zero-length window rather than by waiting. |
-| Retention | 9 | **High** | Boundary, disabled case, and that incidents survive. |
+| Retention | 13 | **Medium-high** | The function is thoroughly tested. The *job* was not, and never ran once - see BUG-018. Four tests now run `_purge_tick` itself. |
 | Alerting | 40 | **High** | Mutation-tested five ways, including that a delivery error cannot escape into the scheduler. Verified live against a real receiver, including killing it mid-outage. |
 | Scheduler | 8 | **Medium** | Job registration and overlap prevention. Long-running drift is not tested. |
 | Config completeness | 4 | **High** | Asserts `.env.example` documents every setting the code reads, and no secret is committed to it. |
@@ -155,14 +155,15 @@ checked against a live server with a real database:
 
 ## 4. Defect statistics
 
-17 bugs recorded ([bug journal](bug-journal.md)), 16 review findings
+18 bugs recorded ([bug journal](bug-journal.md)), 17 review findings
 ([review log](code-review-log.md)).
 
 ### Where the bugs came from
 
 | Root cause | Count | Bugs |
 |---|---|---|
-| A test that configured or stubbed what it tested | 3 | 003, 007, 011 |
+| A test that exercised a component while its wiring was broken | 4 | 003, 007, 011, 018 |
+| A broad exception handler that hid a permanent error | 1 | 018 |
 | A path resolved against the working directory | 2 | 013, 014 |
 | Shared mutable state between tests | 2 | 015, 016 |
 | Frozen or drifting clock in fixtures | 2 | 009, 012 |
@@ -175,7 +176,7 @@ Counts exceed 16 because two bugs had two causes each.
 
 ### What this says
 
-**Eight of sixteen bugs were in the tests or the tooling, not the application.**
+**Nine of eighteen bugs were in the tests or the tooling, not the application.**
 That is not a sign the application was clean — it is a sign that a broken
 instrument is the most expensive kind of defect, because it actively argues
 that nothing is wrong. BUG-010 is the clearest case: a verification script
@@ -187,7 +188,7 @@ clock in one test file; BUG-012 was the same bug in a different file three days
 later. The fix that finally held was moving the anchor into `conftest.py` with
 the reasoning attached, so the next person does not have to rediscover why.
 
-**Seven of 16 review findings were problems I introduced myself**, including
+**Eight of 17 review findings were problems I introduced myself**, including
 one — a function written purely to justify an unused import — that no reviewer
 would have had reason to question. Self-review caught these; the tests did not,
 because each was invisible to them. REVIEW-007 is the sharpest: a CSS custom

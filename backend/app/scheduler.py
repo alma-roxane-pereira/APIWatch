@@ -36,6 +36,7 @@ from .monitoring import (
     CheckOutcome,
     build_client,
     perform_check,
+    purge_old_results,
     record_check,
     sanitize_url,
 )
@@ -168,7 +169,6 @@ async def _tick() -> None:
         logger.exception("Monitoring pass failed")
 
 
-
 async def _purge_tick() -> None:
     """Apply the retention policy.
 
@@ -179,9 +179,23 @@ async def _purge_tick() -> None:
     """
     try:
         await asyncio.to_thread(_purge_in_session)
+    except (NameError, AttributeError, TypeError, ImportError):
+        # A programming error, not a transient failure. Re-raised because
+        # retrying it hourly forever would never succeed, and swallowing it is
+        # how this job ran for a day doing nothing at all: a missing import
+        # was caught here and logged once an hour where nobody read it.
+        #
+        # APScheduler logs the raise and keeps the job scheduled, so the
+        # scheduler survives either way; the difference is that the failure is
+        # now loud.
+        logger.exception(
+            "The retention purge is broken in a way retrying cannot fix."
+        )
+        raise
     except Exception:
-        # A failed purge must never stop the scheduler. Monitoring is the
-        # job; retention is housekeeping, and the next run will retry.
+        # Everything else - a locked database, a disk error - is transient.
+        # Monitoring is the job; retention is housekeeping, and the next run
+        # will retry.
         logger.exception("The retention purge failed; monitoring continues.")
 
 
@@ -192,7 +206,6 @@ def _purge_in_session() -> int:
         return purge_old_results(db)
     finally:
         db.close()
-
 
 
 async def _alert_tick() -> None:

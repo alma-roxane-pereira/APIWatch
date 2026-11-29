@@ -461,3 +461,48 @@ actually caused it, how it was fixed, and the test that prevents a regression.
   unchanging configuration, which is the one condition under which this defect
   cannot appear. Real operation is mostly what happens between configuration
   changes.
+
+### BUG-018 - the retention job never ran once, and said nothing about it
+
+- **Found:** while reading `scheduler.py` aloud to write study notes. Not by a
+  test, not by the UI, and not by any amount of running the application.
+- **Symptom:** none. That is the entire problem. The hourly retention job
+  raised `NameError: name 'purge_old_results' is not defined` on every single
+  run, from the moment it was written, and the feature was reported as working
+  in the README, the architecture notes and the QA report.
+- **Cause, part one:** `purge_old_results` was never imported into
+  `scheduler.py`. The patch script that added the job had a guard intended to
+  add the import only if it was absent, and the guard misjudged its own
+  condition, so the import was skipped. The module still imported cleanly,
+  because a missing global is only a `NameError` when the line executes.
+- **Cause, part two, which is the one worth learning from:** the job's own
+  error handler was
+  `except Exception: logger.exception("The retention purge failed; monitoring
+  continues.")`. That handler was written for a good reason - a failed purge
+  must not stop monitoring - and it converted a permanent, trivially fixable
+  programming error into a log line, once an hour, in a file nobody reads. The
+  feature had the appearance of working and the behaviour of not existing.
+- **Why every test passed:**
+  - Six tests called `purge_old_results(db, ...)` directly and proved the
+    function is correct. It is.
+  - `test_the_purge_job_is_registered` asserted the job id appears in the
+    scheduler's job list. It does.
+  - Nothing ran the job. The piece was tested and the registration was tested;
+    the wiring between them was not, and that is where the bug lived.
+- **Fix:** the import, plus splitting the handler. `NameError`,
+  `AttributeError`, `TypeError` and `ImportError` are re-raised, because
+  retrying them hourly forever cannot succeed and silence is the wrong
+  response to a broken build. Everything else - a locked database, a disk
+  error - is still caught and retried. Four new tests run `_purge_tick`
+  itself: two of them fail with `NameError` against the old code.
+- **Lesson, and it is the fourth time this project has learned it:** BUG-003,
+  BUG-007 and BUG-011 were all a test exercising a component while the
+  connection to that component was broken. This is the same shape, with a new
+  variation - a correct, well-reasoned `except Exception` was the thing that
+  hid it. The rule that follows: a broad exception handler must distinguish
+  failures that retrying can fix from failures that it cannot, or it becomes a
+  place where bugs go to be quiet.
+- **Second lesson, about this journal:** three documents stated that retention
+  worked. None of them was lying deliberately; each was written from the code
+  rather than from a run. The claim "it is scheduled" was verified; the claim
+  "it runs" was not, and the difference is a `NameError`.

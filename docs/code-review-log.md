@@ -283,3 +283,31 @@ accepted into the project, with the reasoning behind each decision.
 - **Lesson:** a test that asserts a document matches the code pays for itself
   the first time somebody adds a feature in a hurry. It is also the cheapest
   kind of test to write, which makes the ratio hard to beat.
+
+### REVIEW-017 - a broad exception handler that hid a build error for a day
+
+- **Context:** `_purge_tick` in `scheduler.py` wrapped its work in
+  `except Exception` and logged. The reasoning was sound and is still in the
+  code: a failed retention purge must never stop monitoring.
+- **Finding:** the handler could not tell a transient failure from a permanent
+  one, so it treated `NameError` - a missing import, fixable in one line and
+  never recoverable by retrying - exactly like a momentarily locked database.
+  See BUG-018: the job did nothing for a day and reported it only to a log
+  file, hourly.
+- **Change:** `NameError`, `AttributeError`, `TypeError` and `ImportError` are
+  logged and re-raised; everything else is caught as before. APScheduler logs
+  the raise and keeps the job scheduled, so the scheduler still survives - the
+  difference is only that the failure is now loud.
+- **The general rule this produced:** every `except Exception` in this project
+  now has to answer one question - *can retrying this ever work?* If not, it
+  does not belong in the same branch as the failures where retrying is the
+  whole point. The two other broad handlers were checked against this:
+  `perform_check` is correct, because every error it catches is a real
+  observation about a remote service and its own `INTERNAL_ERROR` branch calls
+  `logger.exception`; `alerting.deliver_one` is correct, because it records the
+  failure on a row with a bounded attempt count, so a permanent error exhausts
+  its attempts and ends up visible as a `failed` notification rather than
+  retried forever.
+- **Lesson:** "never let this break the main job" and "never hide a broken
+  build" are both correct, and a single `except Exception` can only serve one
+  of them.
