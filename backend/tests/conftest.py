@@ -1,5 +1,7 @@
 """Shared test fixtures."""
 
+import socket
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
@@ -13,8 +15,64 @@ from app.config import settings
 # that exercise them.
 settings.scheduler_enabled = False
 
+from app import url_policy  # noqa: E402
 from app.db import Base, get_db  # noqa: E402
 from app.main import app  # noqa: E402
+
+
+# An address in public space, used as the default for any hostname a test
+# does not map explicitly.
+PUBLIC_ADDRESS = "93.184.216.34"
+
+
+class FakeResolver:
+    """Stand-in for DNS resolution during tests.
+
+    No test may perform real DNS lookups. A suite that resolves real names is
+    slow, fails when the network does, and would make the URL policy tests
+    depend on what public DNS happens to return today.
+
+    By default every hostname resolves to one public address, so ordinary
+    tests are unaffected. A test that cares maps a name explicitly.
+    """
+
+    def __init__(self) -> None:
+        self.mapping: dict[str, list[str]] = {}
+        self.unresolvable: set[str] = set()
+
+    def map(self, host: str, *addresses: str) -> None:
+        self.mapping[host.lower()] = list(addresses)
+
+    def fail(self, host: str) -> None:
+        self.unresolvable.add(host.lower())
+
+    def getaddrinfo(self, host, port, *args, **kwargs):
+        key = (host or "").lower()
+        if key in self.unresolvable:
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+        addresses = self.mapping.get(key, [PUBLIC_ADDRESS])
+        results = []
+        for address in addresses:
+            family = (
+                socket.AF_INET6 if ":" in address else socket.AF_INET
+            )
+            sockaddr = (
+                (address, port, 0, 0) if family == socket.AF_INET6
+                else (address, port)
+            )
+            results.append(
+                (family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", sockaddr)
+            )
+        return results
+
+
+@pytest.fixture(autouse=True)
+def resolver(monkeypatch):
+    """Replace DNS resolution for every test. Autouse, so none can escape it."""
+    fake = FakeResolver()
+    monkeypatch.setattr(url_policy.socket, "getaddrinfo", fake.getaddrinfo)
+    return fake
 
 
 @pytest.fixture

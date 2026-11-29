@@ -38,3 +38,57 @@ actually caused it, how it was fixed, and the test that prevents a regression.
 - **Fix:** added a `UtcDateTime` column type in `app/db.py` that rejects naive values on write and attaches UTC on read, and applied it to `next_check_at` and `created_at`.
 - **Regression test:** `tests/test_models.py::test_timestamps_are_utc_aware_after_a_real_database_read`, which reads the row in a second session so the value comes from the database rather than the identity map, and `test_storing_a_naive_datetime_is_rejected`.
 - **Lesson:** a test that shares a session with the code under test may never reach the database. Verifying persistence requires a separate session.
+
+### BUG-003 - concurrent checks corrupted each other through a shared test connection
+
+- **Date:** 2026-11-29
+- **Symptom:** `test_one_failing_endpoint_does_not_stop_the_others` recorded two
+  results instead of three. The log showed
+  `Endpoint 3 was deleted during its check; discarding result` for an endpoint
+  that was never deleted.
+- **How it was found:** the log line contradicted the test. Rather than
+  adjusting the assertion to the observed count, the contradiction was treated
+  as the evidence: `_persist_outcome` logs that message only when `db.get`
+  returns `None`, so the question became why a committed row could not be
+  found.
+- **Root cause:** the test fixture built its engine with `StaticPool`, which
+  pins a single SQLite connection so that an in-memory database stays visible
+  across sessions. Once the scheduler began checking endpoints concurrently,
+  three worker threads shared that one connection and interfered with each
+  other's transaction state, so one thread could not see a committed row.
+- **Why the application was unaffected:** in production each session takes its
+  own connection from a real pool. The defect was in the test's isolation
+  strategy, not in the scheduler.
+- **Fix:** the scheduler tests now use a temporary file-backed SQLite database,
+  which hands out real connections from a pool, matching how the application
+  runs. The in-memory `StaticPool` fixture remains for the sequential request
+  tests.
+- **Regression test:** the same test now passes for the right reason, and the
+  fixture documents why a file-backed database is required for concurrent
+  access.
+- **Lesson:** a test fixture that differs from production can produce failures
+  that look like product bugs, and can equally hide real ones. Both happened on
+  the same day: this failure was the fixture's fault, while BUG-004 was the
+  product's.
+
+### BUG-004 - the SSRF guard protected localhost only by accident
+
+- **Date:** 2026-11-29
+- **Symptom:** a test asserting that `http://localhost:8000/api/health` is
+  refused began failing once DNS was stubbed across the test suite.
+- **Root cause:** `localhost` was absent from the hostname blocklist. It had
+  been refused only because it normally resolves to `127.0.0.1`, which the
+  address check rejects. The name itself was never examined.
+- **Why it mattered:** the defence depended on the resolver behaving as
+  expected. A hosts-file entry or a split-horizon resolver mapping `localhost`
+  elsewhere would have removed the protection, and a defence should not rest on
+  configuration an attacker may influence.
+- **Fix:** added `localhost`, `ip6-localhost` and `ip6-loopback` to the
+  hostname blocklist, so the name is refused before resolution is attempted.
+- **Regression test:**
+  `tests/test_url_policy.py::TestLoopbackAndPrivateAddresses::test_loopback_is_refused`,
+  parameterised over `localhost`, with a stub resolver that deliberately maps it
+  to a public address.
+- **Lesson:** a defence that works for a reason other than the intended one is
+  not a defence. Stubbing DNS removed the coincidence and revealed the real
+  behaviour.

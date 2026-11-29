@@ -57,6 +57,7 @@ class ErrorType:
 
     # The check was not attempted or failed for an unanticipated reason.
     INVALID_URL = "invalid_url"
+    BLOCKED_DESTINATION = "blocked_destination"
     INTERNAL_ERROR = "internal_error"
 
 

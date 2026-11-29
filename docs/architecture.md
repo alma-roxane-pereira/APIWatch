@@ -153,10 +153,13 @@ checks for every other endpoint.
 
 These are understood and outstanding, not overlooked.
 
-- **No URL validation yet.** A user can register a URL pointing at localhost,
-  a private address or a cloud metadata endpoint. This is the server-side
-  request forgery mitigation, and it must be applied on update as well as on
-  creation.
+- **DNS rebinding is narrowed, not closed.** `url_policy.py` resolves a
+  hostname and checks every address it returns, and the check is repeated
+  immediately before each request rather than only at registration. The HTTP
+  client then resolves the name again when it connects, so a record that
+  changes between validation and connection remains a gap. Closing it requires
+  connecting to the validated address rather than to the name, which means a
+  custom transport.
 - **No authentication.** Every endpoint is readable and writable by anyone who
   can reach the API. Ownership checks have a single seam prepared for them in
   `_get_or_404`.

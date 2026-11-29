@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 from .config import settings
 from .health import classify_result
 from .models import Endpoint, ErrorType, HealthStatus, MonitoringResult, utcnow
+from .url_policy import DestinationNotAllowed, validate_destination
 
 logger = logging.getLogger(__name__)
 
@@ -180,6 +181,28 @@ async def perform_check(
     clock adjustment during the request cannot produce a negative or wildly
     wrong duration.
     """
+    # Revalidated here, immediately before the request, and not only when the
+    # endpoint was registered. A hostname's DNS record can change after
+    # registration to point at an internal address, so a one-time check at
+    # registration would be bypassable by anyone who controls their own DNS.
+    #
+    # This narrows that window rather than closing it: the client resolves the
+    # name again when it connects. Closing it entirely requires connecting to
+    # the validated address rather than to the name.
+    try:
+        validate_destination(endpoint.url)
+    except DestinationNotAllowed as exc:
+        logger.warning(
+            "Refusing to check endpoint %s: %s", endpoint.id, exc
+        )
+        return CheckOutcome(
+            status_code=None,
+            response_time_ms=0.0,
+            result=HealthStatus.FAILED,
+            error_type=ErrorType.BLOCKED_DESTINATION,
+            error_detail=_detail(str(exc), endpoint.url),
+        )
+
     started = time.perf_counter()
 
     def elapsed_ms() -> float:

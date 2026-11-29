@@ -14,8 +14,39 @@ from ..schemas import (
     EndpointUpdate,
     MonitoringResultRead,
 )
+from ..url_policy import DestinationNotAllowed, validate_destination
 
 router = APIRouter(prefix="/api/endpoints", tags=["endpoints"])
+
+
+def _ensure_destination_allowed(url: str) -> None:
+    """Reject a URL APIWatch may not send requests to.
+
+    Called from every path that can set or change an endpoint's URL. A guard
+    applied only on creation is no guard at all: an attacker would register a
+    public URL and then change it to an internal one, so create and update
+    must both pass through here.
+
+    Validation is not done in the Pydantic schema because it performs DNS
+    resolution. Resolution is I/O, can be slow, and its outcome is not a
+    property of the string, so it does not belong in a type.
+    """
+    try:
+        validate_destination(url)
+    except DestinationNotAllowed as exc:
+        raise HTTPException(
+            # 422 written numerically because the Starlette constant for it was
+            # renamed from UNPROCESSABLE_ENTITY to UNPROCESSABLE_CONTENT, and
+            # the number is stable where the constant name is not.
+            status_code=422,
+            detail=[
+                {
+                    "loc": ["body", "url"],
+                    "msg": str(exc),
+                    "type": f"url_policy.{exc.code}",
+                }
+            ],
+        ) from exc
 
 
 def _get_or_404(db: Session, endpoint_id: int) -> Endpoint:
@@ -36,6 +67,8 @@ def _get_or_404(db: Session, endpoint_id: int) -> Endpoint:
 @router.post("", response_model=EndpointRead, status_code=status.HTTP_201_CREATED)
 def create_endpoint(payload: EndpointCreate, db: Session = Depends(get_db)):
     """Register a new endpoint for monitoring."""
+    _ensure_destination_allowed(payload.url)
+
     endpoint = Endpoint(**payload.model_dump())
     db.add(endpoint)
     db.commit()
@@ -65,7 +98,14 @@ def update_endpoint(
     client explicitly set to null, so omitted fields keep their stored values.
     """
     endpoint = _get_or_404(db, endpoint_id)
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    changes = payload.model_dump(exclude_unset=True)
+
+    # Revalidated whenever the URL is part of the update, for the reason given
+    # on _ensure_destination_allowed.
+    if "url" in changes:
+        _ensure_destination_allowed(changes["url"])
+
+    for field, value in changes.items():
         setattr(endpoint, field, value)
     db.commit()
     return endpoint

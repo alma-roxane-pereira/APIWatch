@@ -9,25 +9,37 @@ from datetime import timedelta
 
 import httpx
 import pytest
+from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app import scheduler as scheduler_module
+from app.db import Base
 from app.models import Endpoint, HealthStatus, MonitoringResult, utcnow
 from app.scheduler import create_scheduler, run_due_checks
 
 
 @pytest.fixture
-def engine_bound_scheduler(in_memory_engine, monkeypatch):
-    """Point the scheduler's session factory at the in-memory database.
+def engine_bound_scheduler(tmp_path, monkeypatch):
+    """Point the scheduler's session factory at a temporary database file.
+
+    A file-backed database is used here rather than the shared in-memory one.
+    A monitoring pass checks endpoints concurrently across worker threads, and
+    the in-memory fixture pins a single connection with StaticPool, so several
+    threads would share one connection and corrupt each other's transaction
+    state. A file-backed engine hands each connection out of a real pool, which
+    is how the application behaves in production.
 
     The scheduler builds its own sessions rather than receiving one, because it
-    runs outside any request. Redirecting its factory is therefore how a test
-    isolates it, and it also proves the production code would have written to
-    the real database had this not been overridden.
+    runs outside any request, so redirecting its factory is how a test isolates
+    it.
     """
-    factory = sessionmaker(
-        bind=in_memory_engine, autoflush=False, expire_on_commit=False
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'scheduler-test.db'}",
+        connect_args={"check_same_thread": False},
     )
+    Base.metadata.create_all(engine)
+
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     monkeypatch.setattr(scheduler_module, "SessionLocal", factory)
     return factory
 

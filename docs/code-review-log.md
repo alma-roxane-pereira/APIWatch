@@ -30,3 +30,39 @@ accepted into the project, with the reasoning behind each decision.
 - **Problem found:** `ApiError` declared its status field as a constructor parameter property (`constructor(message: string, public status: number)`). The build failed with `TS1294: This syntax is not allowed when 'erasableSyntaxOnly' is enabled`.
 - **Why it mattered:** parameter properties emit runtime assignments from a type annotation, so the syntax is not type-erasable. The current Vite TypeScript template enables `erasableSyntaxOnly`, which forbids it.
 - **Resolution:** declared `readonly status: number` as a class field and assigned it in the constructor body.
+
+### REVIEW-003 - redundant index on the fastest-growing table
+
+- **Date:** 2026-11-29
+- **File:** `backend/app/models.py`
+- **Problem found:** `MonitoringResult.endpoint_id` was declared with
+  `index=True` while `__table_args__` also defined a composite index on
+  `(endpoint_id, checked_at)`, producing three indexes where two were needed.
+- **Why it mattered:** a B-tree index serves prefix lookups, so the composite
+  index already answers every query filtering on `endpoint_id` alone. The extra
+  index added write cost to the table that grows fastest, for no read benefit.
+- **Resolution:** removed `index=True` from the column and documented why the
+  composite index suffices.
+
+### REVIEW-004 - localhost was blocked only by way of DNS
+
+- **Date:** 2026-11-29
+- **File:** `backend/app/url_policy.py`
+- **Problem found:** the hostname blocklist covered `.internal`, `.local` and
+  cloud metadata names but not `localhost` itself.
+- **Why it mattered:** see BUG-004. The guard worked by coincidence rather than
+  by design.
+- **Resolution:** added the loopback hostnames to the blocklist.
+- **Note:** the test was right and the implementation was wrong. A stub that
+  behaves differently from production is what made the gap visible.
+
+### REVIEW-005 - Starlette status constant renamed
+
+- **Date:** 2026-11-29
+- **File:** `backend/app/routers/endpoints.py`
+- **Problem found:** `status.HTTP_422_UNPROCESSABLE_ENTITY` emitted a
+  deprecation warning; the installed Starlette renamed it to
+  `HTTP_422_UNPROCESSABLE_CONTENT`.
+- **Resolution:** used the numeric literal `422`. The number is fixed by the
+  HTTP specification, whereas the constant's name has now changed once and may
+  change again.

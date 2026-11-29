@@ -34,6 +34,13 @@ class Settings(BaseSettings):
     # the user.
     monitor_user_agent: str = "APIWatch-Monitor/0.1"
 
+    # When true, URLs that resolve to private, loopback or link-local
+    # addresses may be registered. It exists for local development, where
+    # monitoring a service on localhost is the point of the exercise. It must
+    # stay false anywhere the API is reachable by anyone else: with it on, a
+    # user can make the server probe its own internal network.
+    allow_private_destinations: bool = False
+
     # Set false to run the API without background monitoring, which the test
     # suite does so that no test depends on a live scheduler.
     scheduler_enabled: bool = True
