@@ -5,9 +5,11 @@ the application imports a session instead of building one.
 """
 
 from collections.abc import Generator
+from datetime import datetime, timezone
 
-from sqlalchemy import create_engine
+from sqlalchemy import DateTime, create_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy.types import TypeDecorator
 
 DATABASE_URL = "sqlite:///./apiwatch.db"
 
@@ -29,6 +31,44 @@ SessionLocal = sessionmaker(
     autoflush=False,
     expire_on_commit=False,
 )
+
+
+class UtcDateTime(TypeDecorator):
+    """A timestamp column that is always timezone-aware UTC in Python.
+
+    SQLite has no timestamp type and stores datetimes as strings without an
+    offset, so a value written as UTC-aware is read back naive. Comparing a
+    naive datetime to an aware one raises TypeError, and the monitoring
+    scheduler compares timestamps on every pass, so the inconsistency is
+    removed at the column rather than handled at each call site.
+
+    Writing rejects naive values outright instead of guessing their zone, and
+    reading attaches UTC to values that come back without an offset.
+    """
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(
+        self, value: datetime | None, dialect: object
+    ) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            raise ValueError(
+                "Refusing to store a naive datetime; pass a timezone-aware "
+                "value such as the one returned by models.utcnow()."
+            )
+        return value.astimezone(timezone.utc)
+
+    def process_result_value(
+        self, value: datetime | None, dialect: object
+    ) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
 
 
 class Base(DeclarativeBase):

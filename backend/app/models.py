@@ -8,10 +8,10 @@ stored here but must never be serialised into a response.
 
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, Integer, String, Text
+from sqlalchemy import JSON, Boolean, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from .db import Base
+from .db import Base, UtcDateTime
 
 
 def utcnow() -> datetime:
@@ -68,7 +68,7 @@ class Endpoint(Base):
     # endpoints whose next_check_at has passed. Indexed because that query runs
     # on every scheduler tick.
     next_check_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), default=utcnow, index=True
+        UtcDateTime, default=utcnow, index=True
     )
 
     last_status: Mapped[str] = mapped_column(
@@ -76,7 +76,7 @@ class Endpoint(Base):
     )
 
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow
+        UtcDateTime, default=utcnow
     )
 
     def __repr__(self) -> str:
