@@ -126,9 +126,15 @@ checked against a live server with a real database:
 - **A real diagnosis call.** No API key in this environment. The request shape,
   the parsing, and all nine failure paths are tested; one successful round trip
   against the real provider is not.
-- **The UI in a browser.** Components type-check and build, and their data
-  contracts are checked against live payloads, but no automated or manual
-  click-through was performed this build.
+- **The UI rendered in a browser.** Nothing was clicked. What *was* verified is
+  the whole network path the browser takes: with the Vite dev server and the
+  API both running, a login posted to `/api/auth/token` through the dev proxy
+  returned `200` and a token whose fields match what `api.ts` destructures, the
+  same proxy served `200` on four authenticated data routes and `401` without a
+  token, and a wrong password returned `401`. So the proxy configuration, the
+  route paths, the form encoding and the token contract are all confirmed. What
+  remains unverified is whether the components draw the right thing with that
+  data - which is exactly the gap REVIEW-007 fell through.
 - **The PostgreSQL branch.** `build_engine` has a non-SQLite path; no driver is
   installed, so it is unexercised.
 

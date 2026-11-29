@@ -187,5 +187,7 @@ Listed here rather than discovered later. The fuller list is in
 - **The rate limiter and the scheduler both assume one process.**
 - **The PostgreSQL path is written but unexercised** — no driver is installed in
   the development environment, so only the SQLite branch is verified.
-- **No browser-level UI tests.** The frontend is type-checked and verified
-  against live API payloads, but nothing clicks through it automatically.
+- **No browser-level UI tests.** The frontend is type-checked, and its network
+  path is verified end to end through the dev proxy — login, token contract,
+  authenticated and anonymous responses. What is not verified is whether the
+  components render the right thing, and nothing clicks through it.
