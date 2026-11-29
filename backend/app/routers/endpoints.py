@@ -1,12 +1,19 @@
 """HTTP routes for managing monitored endpoints."""
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import Endpoint
-from ..schemas import EndpointCreate, EndpointRead, EndpointUpdate
+from ..models import Endpoint, MonitoringResult
+from ..monitoring import get_http_client, perform_check, record_check
+from ..schemas import (
+    EndpointCreate,
+    EndpointRead,
+    EndpointUpdate,
+    MonitoringResultRead,
+)
 
 router = APIRouter(prefix="/api/endpoints", tags=["endpoints"])
 
@@ -71,3 +78,60 @@ def delete_endpoint(endpoint_id: int, db: Session = Depends(get_db)):
     db.delete(endpoint)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/{endpoint_id}/check",
+    response_model=MonitoringResultRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def trigger_check(
+    endpoint_id: int,
+    db: Session = Depends(get_db),
+    client: httpx.AsyncClient = Depends(get_http_client),
+):
+    """Run a health check immediately and return its result.
+
+    The same engine used by the scheduler performs the check, so a manual
+    check and a scheduled one cannot disagree. It also advances the endpoint's
+    next scheduled check, which means a user repeatedly pressing this cannot
+    make the endpoint be checked more often than its interval allows.
+
+    This endpoint causes the server to send a request to a user-supplied
+    address on demand, so it needs rate limiting before deployment. That is
+    recorded as outstanding work rather than left unsaid.
+    """
+    endpoint = _get_or_404(db, endpoint_id)
+    outcome = await perform_check(client, endpoint)
+    return record_check(db, endpoint, outcome)
+
+
+@router.get("/{endpoint_id}/history", response_model=list[MonitoringResultRead])
+def get_history(
+    endpoint_id: int,
+    db: Session = Depends(get_db),
+    limit: int = Query(default=100, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+    result: str | None = Query(
+        default=None,
+        description="Filter to one health status, such as failed.",
+    ),
+):
+    """Return an endpoint's monitoring history, most recent first.
+
+    Results accumulate quickly, so this is paginated and capped. An unbounded
+    history query is the first thing to become slow as the table grows.
+    """
+    _get_or_404(db, endpoint_id)
+
+    stmt = (
+        select(MonitoringResult)
+        .where(MonitoringResult.endpoint_id == endpoint_id)
+        .order_by(MonitoringResult.checked_at.desc(), MonitoringResult.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    if result is not None:
+        stmt = stmt.where(MonitoringResult.result == result)
+
+    return db.scalars(stmt).all()

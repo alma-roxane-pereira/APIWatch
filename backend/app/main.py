@@ -1,5 +1,6 @@
 """FastAPI application entry point."""
 
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -8,17 +9,45 @@ from fastapi.middleware.cors import CORSMiddleware
 from .config import settings
 from .db import Base, engine
 from .routers import endpoints
+from .scheduler import create_scheduler
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
+)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Create database tables on startup.
+    """Prepare the database and run the monitoring scheduler.
 
-    Adequate while the schema is still changing. A migration tool such as
-    Alembic replaces this before the schema needs to change without data loss.
+    create_all is adequate while the schema is still changing. A migration
+    tool such as Alembic replaces it before the schema needs to change without
+    losing data.
+
+    The scheduler is started here rather than as a separate process so that
+    development needs one command. It shares the API's event loop, which is
+    why checks are concurrent coroutines and database work is handed to
+    threads.
     """
     Base.metadata.create_all(bind=engine)
-    yield
+
+    scheduler = None
+    if settings.scheduler_enabled:
+        scheduler = create_scheduler()
+        scheduler.start()
+        logging.getLogger(__name__).info(
+            "Monitoring scheduler started (tick every %ss)",
+            settings.scheduler_tick_seconds,
+        )
+
+    try:
+        yield
+    finally:
+        if scheduler is not None:
+            # wait=False so shutdown is not blocked by a check already in
+            # flight; its result is simply not recorded.
+            scheduler.shutdown(wait=False)
 
 
 app = FastAPI(

@@ -123,3 +123,23 @@ class EndpointRead(BaseModel):
             "created_at": data.created_at,
             "has_headers": bool(headers),
         }
+
+
+class MonitoringResultRead(BaseModel):
+    """One recorded health check, as returned to a client.
+
+    error_detail is included because it is already sanitised before storage:
+    the monitoring engine strips credentials and query parameters from URLs and
+    never stores request headers or response bodies.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    endpoint_id: int
+    status_code: int | None
+    response_time_ms: float
+    result: str
+    error_type: str | None
+    error_detail: str | None
+    checked_at: datetime

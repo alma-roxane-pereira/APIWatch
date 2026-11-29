@@ -1,0 +1,187 @@
+"""Background scheduling of health checks.
+
+The scheduler decides *when* checks run. It deliberately contains no knowledge
+of how a check is performed or what its result means; that lives in
+monitoring.py and health.py.
+
+Concurrency model
+-----------------
+Checks are I/O-bound: almost all of a check's duration is spent waiting for a
+remote server. They are therefore run concurrently on the event loop rather
+than on threads, with a semaphore bounding how many are in flight so that a
+hundred due endpoints cannot open a hundred simultaneous connections.
+
+Database work is synchronous SQLAlchemy, which would block the event loop, so
+each database interaction is handed to a worker thread. Every endpoint gets its
+own short-lived session inside that thread rather than sharing one across the
+pass: a session is not safe to use from several threads, and a short session
+holds no connection open while a slow HTTP request is in flight.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime
+
+import httpx
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from sqlalchemy import select
+
+from .config import settings
+from .db import SessionLocal
+from .models import Endpoint, utcnow
+from .monitoring import (
+    CheckOutcome,
+    build_client,
+    perform_check,
+    record_check,
+    sanitize_url,
+)
+
+logger = logging.getLogger(__name__)
+
+JOB_ID = "monitor_due_endpoints"
+
+
+def _due_endpoint_ids(now: datetime) -> list[int]:
+    """Return the ids of active endpoints whose next check time has passed.
+
+    Only ids are returned, not ORM objects: each check loads its own endpoint
+    in its own session, so nothing is shared between threads.
+    """
+    with SessionLocal() as db:
+        stmt = (
+            select(Endpoint.id)
+            .where(Endpoint.is_active.is_(True))
+            .where(Endpoint.next_check_at <= now)
+            .order_by(Endpoint.next_check_at)
+        )
+        return list(db.scalars(stmt).all())
+
+
+def _load_endpoint(endpoint_id: int) -> Endpoint | None:
+    """Load one endpoint for checking.
+
+    The returned instance is detached from its session. perform_check reads
+    only already-loaded scalar columns, so no lazy load can be triggered after
+    the session closes.
+    """
+    with SessionLocal() as db:
+        return db.get(Endpoint, endpoint_id)
+
+
+def _persist_outcome(endpoint_id: int, outcome: CheckOutcome) -> None:
+    """Record an outcome against a freshly loaded endpoint.
+
+    The endpoint is loaded again rather than reusing the instance passed to
+    perform_check, because its configuration may have been edited while the
+    HTTP request was in flight.
+    """
+    with SessionLocal() as db:
+        endpoint = db.get(Endpoint, endpoint_id)
+        if endpoint is None:
+            # Deleted mid-check. There is nothing to attach the result to, and
+            # a result for a deleted endpoint has no meaning.
+            logger.info(
+                "Endpoint %s was deleted during its check; discarding result",
+                endpoint_id,
+            )
+            return
+        record_check(db, endpoint, outcome)
+
+
+async def check_one_endpoint(
+    client: httpx.AsyncClient,
+    endpoint_id: int,
+    semaphore: asyncio.Semaphore,
+) -> str | None:
+    """Check a single endpoint and record the outcome.
+
+    Returns the resulting health status, or None if the check could not be
+    attempted. Exceptions are never propagated: this coroutine is gathered
+    alongside every other due endpoint, and one failure must not affect the
+    others.
+    """
+    async with semaphore:
+        try:
+            endpoint = await asyncio.to_thread(_load_endpoint, endpoint_id)
+            if endpoint is None or not endpoint.is_active:
+                return None
+
+            outcome = await perform_check(client, endpoint)
+            await asyncio.to_thread(_persist_outcome, endpoint_id, outcome)
+
+            logger.info(
+                "Checked endpoint %s (%s): %s in %.0f ms",
+                endpoint_id,
+                sanitize_url(endpoint.url),
+                outcome.result,
+                outcome.response_time_ms,
+            )
+            return outcome.result
+
+        except Exception:
+            # perform_check handles its own errors, so reaching here means
+            # something failed in the database work or the scheduling itself.
+            # It is logged and swallowed so the pass continues.
+            logger.exception("Failed to complete check for endpoint %s", endpoint_id)
+            return None
+
+
+async def run_due_checks(now: datetime | None = None) -> int:
+    """Run every check that is currently due. Returns how many ran.
+
+    One HTTP client is created per pass and shared by every check in it, so
+    connections are pooled and TLS handshakes are reused across endpoints on
+    the same host.
+    """
+    now = now or utcnow()
+
+    endpoint_ids = await asyncio.to_thread(_due_endpoint_ids, now)
+    if not endpoint_ids:
+        return 0
+
+    logger.debug("Monitoring pass: %d endpoint(s) due", len(endpoint_ids))
+
+    semaphore = asyncio.Semaphore(settings.max_concurrent_checks)
+
+    async with build_client() as client:
+        await asyncio.gather(
+            *(
+                check_one_endpoint(client, endpoint_id, semaphore)
+                for endpoint_id in endpoint_ids
+            )
+        )
+
+    return len(endpoint_ids)
+
+
+async def _tick() -> None:
+    """The scheduled job. Wraps run_due_checks so nothing escapes to APScheduler."""
+    try:
+        await run_due_checks()
+    except Exception:
+        logger.exception("Monitoring pass failed")
+
+
+def create_scheduler() -> AsyncIOScheduler:
+    """Build the scheduler without starting it."""
+    scheduler = AsyncIOScheduler(timezone="UTC")
+
+    scheduler.add_job(
+        _tick,
+        trigger="interval",
+        seconds=settings.scheduler_tick_seconds,
+        id=JOB_ID,
+        # One pass at a time. Without this, a pass slower than the tick
+        # interval would overlap the next one and the same endpoint could be
+        # checked twice concurrently.
+        max_instances=1,
+        # If passes were missed, run one, not one per missed interval.
+        coalesce=True,
+        # Tolerance for a pass that starts late under load.
+        misfire_grace_time=settings.scheduler_tick_seconds,
+    )
+
+    return scheduler

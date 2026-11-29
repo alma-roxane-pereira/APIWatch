@@ -18,6 +18,26 @@ class Settings(BaseSettings):
     # Vite development server during development.
     cors_origins: list[str] = ["http://localhost:5173"]
 
+    # How often the scheduler looks for endpoints that are due. This is the
+    # resolution of the schedule, not the monitoring interval: an endpoint
+    # configured for 300 seconds is checked on the first pass at or after that
+    # time, so the tick must be well below the shortest interval allowed.
+    scheduler_tick_seconds: int = 15
+
+    # Checks run concurrently; this bounds how many are in flight at once so
+    # that a large number of due endpoints cannot exhaust connections or
+    # sockets.
+    max_concurrent_checks: int = 10
+
+    # Sent on every monitoring request so that an operator reading their own
+    # access logs can tell what is calling them. It names the software, not
+    # the user.
+    monitor_user_agent: str = "APIWatch-Monitor/0.1"
+
+    # Set false to run the API without background monitoring, which the test
+    # suite does so that no test depends on a live scheduler.
+    scheduler_enabled: bool = True
+
     # Bounds applied to user-supplied monitoring configuration.
     min_interval_seconds: int = 30
     max_interval_seconds: int = 86_400

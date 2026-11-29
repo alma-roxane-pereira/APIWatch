@@ -8,8 +8,8 @@ stored here but must never be serialised into a response.
 
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, Integer, String, Text
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import JSON, Boolean, ForeignKey, Index, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base, UtcDateTime
 
@@ -31,6 +31,33 @@ class HealthStatus:
     OPERATIONAL = "operational"
     DEGRADED = "degraded"
     FAILED = "failed"
+
+
+class ErrorType:
+    """Why a check did not succeed.
+
+    These categories exist because "failed" on its own is not actionable. A
+    DNS failure, an expired certificate and an HTTP 500 call for completely
+    different investigation, and the diagnostic module later reasons over this
+    field rather than over free text.
+    """
+
+    # The request never produced an HTTP response.
+    TIMEOUT = "timeout"
+    DNS_FAILURE = "dns_failure"
+    CONNECTION_ERROR = "connection_error"
+    SSL_ERROR = "ssl_error"
+    TOO_MANY_REDIRECTS = "too_many_redirects"
+    REQUEST_ERROR = "request_error"
+
+    # A response arrived but was not acceptable for this endpoint.
+    HTTP_CLIENT_ERROR = "http_client_error"
+    HTTP_SERVER_ERROR = "http_server_error"
+    UNEXPECTED_STATUS = "unexpected_status"
+
+    # The check was not attempted or failed for an unanticipated reason.
+    INVALID_URL = "invalid_url"
+    INTERNAL_ERROR = "internal_error"
 
 
 class Endpoint(Base):
@@ -79,5 +106,65 @@ class Endpoint(Base):
         UtcDateTime, default=utcnow
     )
 
+    results: Mapped[list["MonitoringResult"]] = relationship(
+        back_populates="endpoint",
+        # Deleting an endpoint discards its history. The alternative is to
+        # deactivate rather than delete, which the API can offer separately;
+        # orphaned result rows serve no purpose.
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
     def __repr__(self) -> str:
         return f"<Endpoint id={self.id} name={self.name!r} url={self.url!r}>"
+
+
+class MonitoringResult(Base):
+    """The outcome of one health check against one endpoint."""
+
+    __tablename__ = "monitoring_results"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    # Not indexed on its own: the composite index below leads with this
+    # column, and a B-tree serves prefix lookups, so a separate index would
+    # only add write cost to the fastest-growing table.
+    endpoint_id: Mapped[int] = mapped_column(
+        ForeignKey("endpoints.id", ondelete="CASCADE")
+    )
+
+    # Null when the request produced no HTTP response at all.
+    status_code: Mapped[int | None] = mapped_column(Integer, default=None)
+
+    # Measured with a monotonic clock, so it is unaffected by system clock
+    # changes during the request.
+    response_time_ms: Mapped[float] = mapped_column()
+
+    result: Mapped[str] = mapped_column(String(20))
+
+    error_type: Mapped[str | None] = mapped_column(String(32), default=None)
+
+    # A short, sanitised description for a developer reading the log. Request
+    # headers and response bodies are never stored here: headers may carry
+    # credentials, and bodies may carry user data that must not be retained or
+    # sent to a third party.
+    error_detail: Mapped[str | None] = mapped_column(String(500), default=None)
+
+    checked_at: Mapped[datetime] = mapped_column(
+        UtcDateTime, default=utcnow, index=True
+    )
+
+    endpoint: Mapped["Endpoint"] = relationship(back_populates="results")
+
+    __table_args__ = (
+        # Every analytics and history query filters by endpoint and orders by
+        # time, which this composite index serves directly. Results accumulate
+        # faster than any other table, so this is the one index that matters.
+        Index("ix_results_endpoint_checked", "endpoint_id", "checked_at"),
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<MonitoringResult endpoint_id={self.endpoint_id} "
+            f"result={self.result!r} status={self.status_code}>"
+        )
