@@ -178,6 +178,17 @@ an obviously simple one.
 Listed here rather than discovered later. The fuller list is in
 [architecture.md](docs/architecture.md).
 
+- **Nothing notifies anyone.** No email, webhook or paging. Incidents open and
+  resolve inside the database, so the dashboard has to be watched for any of it
+  to be noticed. For a tool whose job is to tell you when something broke, this
+  is the biggest functional gap here — and it is a gap in scope, not in
+  quality: it was never built, rather than built badly.
+- **A result does not record the configuration that judged it.** Editing what
+  an endpoint expects silently changes the meaning of its existing history, and
+  nothing in the stored data shows that it happened. Found in live data, not by
+  a test — see BUG-017.
+- **No deployment story.** No container, no CI, no service unit. Monitoring
+  stops when the terminal closes.
 - **Diagnosis quality is unmeasured.** The plumbing is tested thoroughly; the
   usefulness of the answers is not, and would need a labelled set of real
   incidents.

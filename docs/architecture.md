@@ -326,3 +326,20 @@ These are understood and outstanding, not overlooked.
   renders the right thing. REVIEW-007 - a CSS variable that did not exist,
   accepted silently by both `tsc` and `vite build` - is what this gap looks
   like in practice.
+
+- **A result does not record the configuration that judged it.** `result` is
+  stored; the `expected_status_codes` and `latency_threshold_ms` that produced
+  it are not. Editing what an endpoint expects therefore changes the meaning of
+  its existing history, and nothing in the stored data reveals that it
+  happened. Found in live data as a single HTTP 404 recorded `operational`
+  among 27 identical ones recorded `failed`. See BUG-017; the fix is a schema
+  change and this project has no migrations yet.
+- **Nothing notifies anyone.** There is no email, webhook, Slack or paging
+  integration. Incidents open, change state and resolve entirely inside the
+  database, so the dashboard has to be looked at for any of it to be noticed.
+  For a tool whose purpose is to tell you when something broke, this is the
+  largest functional gap in the project, and it is a gap in scope rather than
+  in quality: it was never built, as opposed to built badly.
+- **No deployment story.** No Dockerfile, no compose file, no CI, no service
+  unit. It runs from a terminal with `uvicorn --reload`, and monitoring stops
+  when that terminal closes.

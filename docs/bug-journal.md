@@ -418,3 +418,46 @@ actually caused it, how it was fixed, and the test that prevents a regression.
 - **Lesson:** this is recorded as a bug rather than a tuning note because a slow
   suite is a suite people stop running. The fix also had to not quietly delete
   the coverage that caused the slowness, which is the tempting version.
+
+### BUG-017 - stored results cannot be re-interpreted, because the config that judged them is not kept
+
+- **Found:** after day 7, while answering the question "does this work in a real
+  world scenario" by reading the live database rather than reasoning about it.
+- **Symptom:** one check contradicted its neighbours. Endpoint 3 recorded 28
+  checks against `https://api.github.com/this-path-does-not-exist`, all HTTP
+  404. Twenty-seven are `failed`. One - result id 13, at 09:30:17 - is
+  `operational`, with the same endpoint, the same status code, and
+  `expected_status_codes` currently `[200]`.
+- **Not a classifier bug.** `classify_result` is a pure function of its
+  arguments: no clock, no network, no database. Called a thousand times with
+  `status_code=404, expected_status_codes=[200]` it returns `failed` every
+  time, and with `expected_status_codes=[404]` it returns `operational`. So the
+  row is not wrong; it is the correct verdict under a configuration that no
+  longer exists. The endpoint was briefly set to expect 404 during day 5
+  verification, to exercise incident resolution without needing a real service
+  to recover.
+- **The actual defect:** `monitoring_results` stores
+  `status_code, response_time_ms, result, error_type, error_detail, checked_at`
+  and **not** the `expected_status_codes` or `latency_threshold_ms` that
+  produced `result`. The verdict is kept; the rule that produced it is not.
+- **Why this matters in a real deployment, which is where it would actually
+  bite:** changing what an endpoint expects - a perfectly ordinary operation,
+  exposed on the PATCH route - silently rewrites the meaning of all its
+  history. Uptime for last month is computed from `result` values, some of
+  which were decided under rules nobody can now see. The number still renders,
+  which is the problem: there is no way to tell a genuine 42% month from a
+  month whose threshold was edited halfway through. It also makes an incident's
+  recorded cause unfalsifiable after the fact.
+- **Status: open, and deliberately not fixed in a rush.** The fix is to store
+  the deciding inputs on each result, which is a schema change, and this
+  project uses `create_all` rather than migrations - so doing it properly means
+  addressing that first. Options considered: store the two fields per row
+  (simple, slightly redundant, survives any config edit); or version the
+  endpoint configuration and reference the version from each result (normalised,
+  and gives a change history worth having on its own, but a bigger change).
+- **Lesson:** the bug was invisible from the test suite and from the UI, and
+  visible in thirty seconds of looking at real accumulated data. Every test
+  creates its configuration, runs its checks, and asserts - inside one
+  unchanging configuration, which is the one condition under which this defect
+  cannot appear. Real operation is mostly what happens between configuration
+  changes.
