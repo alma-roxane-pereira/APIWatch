@@ -146,3 +146,59 @@ actually caused it, how it was fixed, and the test that prevents a regression.
   `write_text` uses the platform encoding, and text mode rewrites newlines.
   When repairing a file, operate on bytes, and check the result rather than
   assuming the repair worked.
+
+### BUG-007 - deleting an endpoint left its entire history orphaned
+
+- **Date:** 2026-11-29
+- **Symptom:** after deleting every endpoint, `GET /api/logs` still returned
+  check records. The live database held 63 `monitoring_results` rows, all 63 of
+  them pointing at endpoints that no longer existed.
+- **How it was found:** by reading the log output after a cleanup, not by a
+  test. The suite was green, and it contained a test named
+  `test_deleting_an_endpoint_removes_its_results` which passed throughout.
+- **Root cause:** two decisions that were individually reasonable and together
+  did nothing.
+  1. `Endpoint.results` was declared with `passive_deletes=True`, which tells
+     SQLAlchemy not to load child rows and to let the database apply the
+     `ON DELETE CASCADE` clause instead.
+  2. SQLite ships with foreign key enforcement **disabled**, and the setting is
+     per connection rather than per database. The pragma was never enabled on
+     the application's engine, so SQLite silently ignored the cascade clause.
+  The deletion therefore removed the parent row and nothing else.
+- **Why the test passed:** the test fixture in `conftest.py` enabled
+  `PRAGMA foreign_keys=ON` on the engine it built, so the cascade worked in
+  tests and only in tests. The fixture was more correct than the application.
+- **Fix:** `app/db.py` now exposes `configure_sqlite`, which registers a
+  connect listener setting the pragma on every connection, and the application
+  engine is built through it. The 63 orphaned rows were deleted with a one-off
+  query.
+- **Regression tests:** `tests/test_db_integrity.py`. Two assert the pragma on
+  `app.db.engine` itself, the engine the application runs on; the rest build a
+  throwaway database **by calling the application's `configure_sqlite`** rather
+  than registering an equivalent listener, so removing the call in `db.py`
+  makes them fail. Verified separately that an engine built without it reports
+  foreign keys as unenforced.
+- **Lesson:** this is BUG-003's lesson a second time, in the opposite
+  direction. There, a fixture that differed from production invented a failure;
+  here, a fixture that differed from production hid one. A test that configures
+  the thing it is testing proves only that the configuration works. The useful
+  question is not "does the test pass" but "what would have to break for this
+  test to fail".
+
+### BUG-008 - patch scripts broke on line endings after the encoding fix
+
+- **Date:** 2026-11-29
+- **Symptom:** a patch script reported `could not find` for a block of text
+  that was visibly present in the target file, character for character.
+- **Root cause:** BUG-006's fix moved these scripts from `read_text` to
+  `read_bytes().decode("utf-8")` to stop Python guessing an encoding. But
+  `read_text` had also been doing universal-newline translation, turning
+  `\r\n` into `\n` on the way in. Reading bytes keeps the carriage returns,
+  so every search pattern written with `\n` stopped matching a file saved with
+  CRLF.
+- **Fix:** every project source file was normalised to LF, which
+  `.gitattributes` already declared, so the committed content is unchanged.
+  Patch scripts normalise newlines after decoding and write LF.
+- **Lesson:** fixing one implicit behaviour exposed another that the first had
+  been masking. `read_text` was doing two things silently, and only one of them
+  was the problem.

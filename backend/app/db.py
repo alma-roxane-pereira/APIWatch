@@ -7,7 +7,8 @@ the application imports a session instead of building one.
 from collections.abc import Generator
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, create_engine
+from sqlalchemy import DateTime, create_engine, event
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.types import TypeDecorator
 
@@ -17,9 +18,59 @@ DATABASE_URL = "sqlite:///./apiwatch.db"
 # different thread from the request handlers, and SQLite's driver otherwise
 # refuses to reuse a connection across threads. This argument is specific to
 # SQLite and must be removed when moving to PostgreSQL.
-engine = create_engine(
-    DATABASE_URL,
-    connect_args={"check_same_thread": False},
+def configure_sqlite(target: Engine) -> Engine:
+    """Enable foreign key enforcement on every connection of an engine.
+
+    SQLite ships with foreign key constraints disabled, and the setting is per
+    connection rather than per database, so it must be applied as each
+    connection is opened rather than once at startup.
+
+    This is not cosmetic. Endpoint.results is declared with
+    passive_deletes=True, which leaves child rows to the database's ON DELETE
+    CASCADE instead of loading and deleting them in Python. Without the pragma
+    SQLite silently ignores that clause, so deleting an endpoint left its
+    whole monitoring history behind as rows referring to an endpoint that no
+    longer existed.
+
+    PostgreSQL enforces foreign keys unconditionally, so this is a no-op
+    there.
+
+    Returns the engine, so it can wrap a create_engine call directly. A test
+    applies this same function to its own engine rather than registering an
+    equivalent listener, so that removing the call here makes those tests
+    fail.
+    """
+
+    @event.listens_for(target, "connect")
+    def _set_pragma(dbapi_connection: object, _record: object) -> None:
+        if target.dialect.name != "sqlite":
+            return
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA foreign_keys=ON")
+        finally:
+            cursor.close()
+
+    return target
+
+
+def foreign_keys_enforced(connection: Connection) -> bool:
+    """Report whether foreign keys are enforced on this connection.
+
+    Exposed so a test can assert the guarantee on the application's own engine
+    rather than on one a fixture built, which is how the missing pragma went
+    unnoticed.
+    """
+    if connection.engine.dialect.name != "sqlite":
+        return True
+    return bool(connection.exec_driver_sql("PRAGMA foreign_keys").scalar())
+
+
+engine = configure_sqlite(
+    create_engine(
+        DATABASE_URL,
+        connect_args={"check_same_thread": False},
+    )
 )
 
 # autoflush=False keeps SQLAlchemy from writing pending changes implicitly
