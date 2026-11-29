@@ -506,3 +506,38 @@ actually caused it, how it was fixed, and the test that prevents a regression.
   worked. None of them was lying deliberately; each was written from the code
   rather than from a run. The claim "it is scheduled" was verified; the claim
   "it runs" was not, and the difference is a `NameError`.
+
+### BUG-019 - the README described analytics the code does not implement
+
+- **Found:** minutes after BUG-018, reading `analytics.py` to write study
+  notes. Found the same way: by reading the code beside the document that
+  describes it.
+- **Symptom:** `README.md` advertised "p50/p95/p99 response times", and
+  `docs/qa-report.md` listed "Percentile arithmetic - computed in SQL,
+  asserted against hand-calculated values" as a tested area. A grep for
+  `percentile|p50|p95|p99|median` across the entire backend and frontend
+  returns nothing. No percentile has ever been computed, requested or tested.
+- **What analytics actually computes:** count, average, minimum and maximum
+  response time, over checks that produced an HTTP response; uptime with
+  degraded counting as up; an error-type histogram; a bucketed trend series;
+  and a degradation signal. All of that is correct and tested. None of it is a
+  percentile.
+- **Cause:** the claim was written when the README was, from an idea of what
+  the analytics module should contain rather than from the module. Nothing
+  contradicted it, because a document cannot fail a test. The QA report then
+  repeated it, which is worse: that document exists specifically to say what is
+  and is not verified, and it asserted coverage of code that does not exist.
+- **Fix:** both documents now describe average, minimum and maximum, and state
+  the absence of percentiles as a known weakness rather than a feature. The
+  weakness is real: for an API performance tool, p95 is the figure that reveals
+  a slow tail, and an average actively hides one. SQLite has no
+  `PERCENTILE_CONT`, so adding it needs a window function or a second query -
+  which is a reason it was not free, not a reason the README should have
+  claimed it.
+- **Lesson:** this and BUG-018 were found in the same ten minutes, by the same
+  method, and they are the same failure in two different materials. BUG-018 was
+  code that was scheduled but never ran; this is a document that was written but
+  never checked against the thing it describes. Tests protect the code. Nothing
+  protects the prose, so the prose has to be re-read against the code
+  deliberately - and the most confident sentences are the ones to check first,
+  because confidence is what stops anybody looking.

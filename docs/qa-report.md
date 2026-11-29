@@ -75,7 +75,7 @@ and it catches it by measurement rather than by inspection.
 | Token issue and verification | Every test in the suite carries a token from a real login. |
 | SQLAlchemy and SQLite | An in-memory database is a real database. Mocking the ORM would test the mock's idea of SQL. |
 | Foreign key enforcement | The entire point of BUG-007. |
-| Percentile arithmetic | Computed in SQL, asserted against hand-calculated values. |
+| Latency arithmetic | Average, minimum and maximum computed in SQL, asserted against hand-calculated values. There are no percentiles; see BUG-019. |
 
 ### What is mocked, and the risk that leaves
 
@@ -93,7 +93,7 @@ and it catches it by measurement rather than by inspection.
 |---|---|---|---|
 | URL policy / SSRF | 72 | **High** | The largest suite, for the most dangerous feature. Covers IPv4, IPv6, IPv6-mapped IPv4, decimal and octal encodings, DNS rebinding, redirects, and the credential-in-URL case. |
 | Authentication | 59 | **High** | Mutation-tested three ways. Every protected route asserted individually, and the route list reconciled against the app's own route table. |
-| Analytics | 60 | **High** | Percentiles asserted against hand-calculated values; empty and single-row windows covered. |
+| Analytics | 60 | **High for what exists** | Averages, bounds, uptime, trend bucketing and the degradation signal, asserted against hand-calculated values; empty and single-row windows covered. No percentiles exist to test. |
 | Diagnosis | 54 | **High for the boundary, none for quality** | The privacy allowlist is mutation-tested four ways. What the model actually says is untested. |
 | Incidents | 45 | **High** | All three judgment calls (threshold, start time, resolution) mutation-tested. |
 | Monitoring / checks | 36 | **Medium-high** | Every failure classification covered. Real network conditions are not. |
@@ -155,7 +155,7 @@ checked against a live server with a real database:
 
 ## 4. Defect statistics
 
-18 bugs recorded ([bug journal](bug-journal.md)), 17 review findings
+19 bugs recorded ([bug journal](bug-journal.md)), 17 review findings
 ([review log](code-review-log.md)).
 
 ### Where the bugs came from

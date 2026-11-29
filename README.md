@@ -19,9 +19,14 @@ failures and connection refusals are recorded as results rather than raised as
 errors, because an endpoint being down is the thing being measured, not an
 exception.
 
-**Analytics.** Uptime percentage, p50/p95/p99 response times, error breakdown
-by type, and a response-time trend. Computed in SQL over a requested window
-rather than in Python over everything.
+**Analytics.** Uptime percentage, average/minimum/maximum response time, error
+breakdown by type, a bucketed response-time trend and a degradation signal.
+Computed in SQL over a requested window rather than in Python over everything.
+
+Only checks that produced an HTTP response count toward latency: a timeout
+contributes its full timeout duration and a refused connection almost nothing,
+so averaging either in would describe the failure rather than the service.
+Degraded checks count as *up* for uptime, because the endpoint answered.
 
 **Incidents.** Three consecutive failures open an incident. Further failures
 extend it; a success resolves it. An incident has a lifecycle (open,
@@ -126,7 +131,7 @@ backend/
     scheduler.py     The background loop
     incidents.py     Incident lifecycle
     diagnosis.py     Evidence building and the provider call
-    analytics.py     Uptime, percentiles, trends
+    analytics.py     Uptime, latency, trends, degradation signal
     url_policy.py    The SSRF guard
     security.py      Password hashing, tokens, the auth dependency
     rate_limit.py    Limits on the two expensive routes
@@ -139,7 +144,7 @@ frontend/src/
   components/        Dashboard, incident list and detail, diagnosis, login
 docs/
   architecture.md    How it fits together, and what is missing
-  bug-journal.md     18 defects, each with its root cause
+  bug-journal.md     19 defects, each with its root cause
   code-review-log.md 17 review findings, including the ones I caused
   qa-report.md       Test strategy, what is verified, what is not
 ```
@@ -206,6 +211,11 @@ Listed here rather than discovered later. The fuller list is in
 - **Diagnosis quality is unmeasured.** The plumbing is tested thoroughly; the
   usefulness of the answers is not, and would need a labelled set of real
   incidents.
+- **No percentiles.** Latency is reported as average, minimum and maximum. For
+  an API monitoring tool that is a genuine weakness — a p95 is what reveals a
+  slow tail that an average hides, and SQLite has no `PERCENTILE_CONT`, so it
+  needs a window function or a second query. The README claimed p50/p95/p99 for
+  several days before anyone read the code beside it (BUG-019).
 - **No spend cap.** The rate limit bounds calls per hour, not dollars per month.
 - **Alerting has no grouping, escalation, on-call schedule or suppression
   window.** It sends a message when the state changes. Each of those is a real
