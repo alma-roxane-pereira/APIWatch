@@ -1,6 +1,6 @@
 /** Typed client for the APIWatch backend. */
 
-import type { Endpoint, EndpointCreate } from './types'
+import type { Endpoint, EndpointCreate, MonitoringResult } from './types'
 
 const BASE = '/api'
 
@@ -80,4 +80,12 @@ export const api = {
 
   deleteEndpoint: (id: number) =>
     request<void>(`/endpoints/${id}`, { method: 'DELETE' }),
+
+  /** Run a health check immediately and return its result. */
+  checkEndpoint: (id: number) =>
+    request<MonitoringResult>(`/endpoints/${id}/check`, { method: 'POST' }),
+
+  /** Recent checks for one endpoint, most recent first. */
+  getHistory: (id: number, limit = 20) =>
+    request<MonitoringResult[]>(`/endpoints/${id}/history?limit=${limit}`),
 }

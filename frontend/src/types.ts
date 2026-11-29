@@ -49,3 +49,15 @@ export interface EndpointCreate {
   latency_threshold_ms: number
   is_active: boolean
 }
+
+/** One recorded health check. */
+export interface MonitoringResult {
+  id: number
+  endpoint_id: number
+  status_code: number | null
+  response_time_ms: number
+  result: string
+  error_type: string | null
+  error_detail: string | null
+  checked_at: string
+}

@@ -128,8 +128,24 @@ button.ghost {
 }
 
 button.ghost:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+button.ghost.danger:hover {
   border-color: var(--fail);
   color: var(--fail);
+}
+
+button.ghost:disabled:hover {
+  border-color: var(--border);
+  color: var(--muted);
+}
+
+td.actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
 }
 
 .error {

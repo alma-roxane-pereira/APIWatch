@@ -5,6 +5,15 @@ import type { Endpoint } from '../types'
 interface Props {
   endpoints: Endpoint[]
   onDelete: (id: number) => void
+  onCheck: (id: number) => void
+  /** Ids of endpoints with a check in flight, so each row can show progress. */
+  checking: ReadonlySet<number>
+}
+
+/** Format a timestamp as a short local time, or a dash when absent. */
+function formatTime(iso: string | null): string {
+  if (!iso) return '—'
+  return new Date(iso).toLocaleTimeString()
 }
 
 /** Map a health status onto a CSS class, falling back for unknown values. */
@@ -21,7 +30,7 @@ function statusClass(status: string): string {
   }
 }
 
-export function EndpointList({ endpoints, onDelete }: Props) {
+export function EndpointList({ endpoints, onDelete, onCheck, checking }: Props) {
   if (endpoints.length === 0) {
     return (
       <div className="card empty">
@@ -45,7 +54,7 @@ export function EndpointList({ endpoints, onDelete }: Props) {
             <th>Method</th>
             <th>URL</th>
             <th>Interval</th>
-            <th>Expected</th>
+            <th>Next check</th>
             <th />
           </tr>
         </thead>
@@ -72,9 +81,19 @@ export function EndpointList({ endpoints, onDelete }: Props) {
                 {endpoint.url}
               </td>
               <td>{endpoint.interval_seconds}s</td>
-              <td>{endpoint.expected_status_codes.join(', ')}</td>
-              <td>
-                <button className="ghost" onClick={() => onDelete(endpoint.id)}>
+              <td className="muted">{formatTime(endpoint.next_check_at)}</td>
+              <td className="actions">
+                <button
+                  className="ghost"
+                  onClick={() => onCheck(endpoint.id)}
+                  disabled={checking.has(endpoint.id)}
+                >
+                  {checking.has(endpoint.id) ? 'Checking…' : 'Check now'}
+                </button>
+                <button
+                  className="ghost danger"
+                  onClick={() => onDelete(endpoint.id)}
+                >
                   Delete
                 </button>
               </td>
