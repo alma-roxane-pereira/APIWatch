@@ -4,6 +4,9 @@ import type {
   Endpoint,
   EndpointAnalytics,
   EndpointCreate,
+  Incident,
+  IncidentDetail,
+  IncidentStatus,
   MonitoringResult,
   Overview,
 } from './types'
@@ -125,4 +128,32 @@ export const api = {
     if (filters.errorType) params.set('error_type', filters.errorType)
     return request<MonitoringResult[]>(`/logs?${params.toString()}`)
   },
+
+  /**
+   * Incidents, most recently started first.
+   *
+   * unresolvedOnly is a separate flag rather than a status filter because
+   * "still broken" spans two statuses, open and investigating.
+   */
+  listIncidents: (
+    filters: { endpointId?: number; unresolvedOnly?: boolean } = {},
+    limit = 100,
+  ) => {
+    const params = new URLSearchParams({ limit: String(limit) })
+    if (filters.endpointId !== undefined) {
+      params.set('endpoint_id', String(filters.endpointId))
+    }
+    if (filters.unresolvedOnly) params.set('unresolved_only', 'true')
+    return request<Incident[]>(`/incidents?${params.toString()}`)
+  },
+
+  /** One incident with the checks recorded during it. */
+  getIncident: (id: number) => request<IncidentDetail>(`/incidents/${id}`),
+
+  /** Change an incident's lifecycle state by hand. */
+  updateIncident: (id: number, status: IncidentStatus) =>
+    request<Incident>(`/incidents/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
 }

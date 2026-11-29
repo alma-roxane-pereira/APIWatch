@@ -92,3 +92,37 @@ accepted into the project, with the reasoning behind each decision.
   colours; these are badge text and borders on a dark surface, where the
   brighter value helps contrast. The deviation is deliberate and noted rather
   than silently ignored.
+
+### REVIEW-007 - a CSS custom property that was never defined
+
+- **Generated code:** the incident stylesheet referred to `var(--text-muted)`
+  in five places.
+- **The problem:** the project token is named `--muted`. `--text-muted` does
+  not exist anywhere in the project.
+- **Why it mattered:** an undefined custom property raises no error and fails
+  no build. The declaration becomes invalid at computed-value time and the
+  property inherits instead, so all five elements would have rendered in the
+  inherited text colour. `tsc` passed, `vite build` passed, and the page would
+  simply have looked slightly wrong in a way nobody would attribute to a typo.
+- **How it was caught:** by listing the tokens the new rules depended on and
+  comparing that list against the tokens actually defined on `:root`, rather
+  than by loading the page.
+- **Change:** renamed to `--muted`, and a check now extracts every `var()`
+  reference in the file and asserts it resolves to a defined token.
+- **Lesson:** CSS fails silently by design. A stylesheet needs its own check
+  that names have not drifted, because no stage of the build will object.
+
+### REVIEW-008 - the incident count that counted an error message
+
+- **Generated code:** a shell helper measuring incidents with
+  `len(json.loads(body))`.
+- **The problem:** it ignored the HTTP status. On a 404 the body is a
+  single-key object, so `len()` returned 1, which read as "one incident".
+- **Why it mattered:** it produced a confident, plausible, wrong result that
+  appeared to contradict both the implementation and the test suite, and sent
+  several minutes into suspecting correct code.
+- **Change:** the helper exits with an error on any non-200 response.
+- **Lesson:** verification code deserves the same scepticism as the code it
+  verifies. It is usually shorter, written faster and reviewed less, which
+  makes it likelier to be wrong, and when it is wrong it undermines trust in
+  the thing that was actually correct.

@@ -127,3 +127,35 @@ export interface EndpointAnalytics {
   trend: TrendPoint[]
   degradation: DegradationSignal
 }
+
+export type IncidentStatus = 'open' | 'investigating' | 'resolved'
+
+/**
+ * A period during which an endpoint was failing.
+ *
+ * duration_seconds is null while the incident is unresolved. It is measured
+ * to the recovery rather than to the present moment, so an ongoing incident
+ * has no duration yet.
+ *
+ * is_resolved is sent rather than derived from status, because two statuses
+ * mean unresolved and a component checking `status === 'open'` would quietly
+ * misclassify an incident somebody had marked as being investigated.
+ */
+export interface Incident {
+  id: number
+  endpoint_id: number
+  title: string
+  status: IncidentStatus
+  error_type: string | null
+  started_at: string
+  last_failure_at: string
+  resolved_at: string | null
+  failure_count: number
+  duration_seconds: number | null
+  is_resolved: boolean
+}
+
+/** An incident together with the checks recorded during it. */
+export interface IncidentDetail extends Incident {
+  results: MonitoringResult[]
+}

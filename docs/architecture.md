@@ -149,6 +149,51 @@ checks for every other endpoint.
 - **Request headers and response bodies are never stored.** Headers may carry
   credentials; bodies may carry user data that should not be retained.
 
+## Incidents
+
+A failed check is an event; an incident is the thing a person acts on. Without
+grouping, an outage produces one alert per interval for as long as it lasts,
+which is how alerting gets muted.
+
+Three rules define the lifecycle, and each is a judgment call rather than a
+fact. They live in `app/incidents.py` with the reasoning beside them.
+
+| Rule | Choice | Why |
+|---|---|---|
+| Opening | three consecutive failures | one failed check is frequently a blip: a dropped packet, a restart, a brief rate limit. Waiting for a run trades a little detection latency for a large drop in noise. |
+| Start time | the **first** failure in the run | the outage began when the endpoint began failing. Stamping the threshold crossing instead would understate every outage by roughly the threshold times the interval. |
+| Resolution | one successful check | requiring a run of successes would hold incidents open after the service was demonstrably answering again. A flapping service is better described as several short incidents than as one long one spanning the working periods. |
+| Degraded | counts as a success | consistent with the uptime figure. The endpoint answered correctly, and an incident describes one that is not answering. |
+
+### Where the evaluation lives
+
+Incident state is advanced inside `monitoring.record_check`, not in its
+callers. A scheduled check and a manually triggered one must behave
+identically, and the single function that persists a result is the only place
+that guarantees no path can forget. The URL policy is structured the same way
+for the same reason.
+
+The result row, the endpoint new status and any incident change commit in one
+transaction. Separate commits would permit a recorded failure with no
+incident, or an incident referencing a check that was never stored.
+
+`record_check` flushes before evaluating, because the pending result would
+otherwise be invisible to the query that counts the failure run, leaving the
+run one check short on every evaluation.
+
+### Two unresolved states
+
+`open` and `investigating` are both unresolved. Queries for "currently
+failing" therefore filter on `resolved_at IS NULL` rather than on `status`,
+which has one meaning instead of two. The API exposes `unresolved_only` as a
+flag distinct from the status filter so that callers need not know this, and
+`is_resolved` is sent to the frontend for the same reason.
+
+`duration_seconds` is measured to the recovery, not to the present moment, so
+an ongoing incident has none; a value that grew on each request would depend
+on when it was read. The recovery time is floored at the incident start, since
+an incident cannot recover before it began.
+
 ## Known gaps
 
 These are understood and outstanding, not overlooked.

@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
 from .db import Base, engine
-from .routers import analytics, endpoints
+from .routers import analytics, endpoints, incidents
 from .scheduler import create_scheduler
 
 logging.basicConfig(
@@ -70,6 +70,7 @@ app.add_middleware(
 
 app.include_router(endpoints.router)
 app.include_router(analytics.router)
+app.include_router(incidents.router)
 
 
 @app.get("/api/health", tags=["system"])

@@ -229,3 +229,44 @@ class EndpointAnalyticsRead(LatencyFields, UptimeFields):
     window_hours: int
     trend: list[TrendPointRead]
     degradation: DegradationSignalRead
+
+
+class IncidentRead(BaseModel):
+    """An incident as returned to a client.
+
+    duration_seconds is null while the incident is unresolved. It is measured
+    to the recovery rather than to the present moment, so an ongoing incident
+    has no duration yet; a value that grew on every request would depend on
+    when it was read.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    endpoint_id: int
+    title: str
+    status: str
+    error_type: str | None
+    started_at: datetime
+    last_failure_at: datetime
+    resolved_at: datetime | None
+    failure_count: int
+    duration_seconds: float | None
+    is_resolved: bool
+
+
+class IncidentDetailRead(IncidentRead):
+    """An incident together with the checks recorded during it."""
+
+    results: list[MonitoringResultRead]
+
+
+class IncidentUpdate(BaseModel):
+    """A manual lifecycle change.
+
+    Only the status can be set by hand. started_at, failure_count and the
+    recovery time are observations the monitor made, and letting a client
+    rewrite them would make the incident history unreliable as evidence.
+    """
+
+    status: Literal["open", "investigating", "resolved"] | None = None

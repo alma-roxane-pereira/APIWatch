@@ -12,6 +12,8 @@ import { api } from './api'
 import { EndpointDetail } from './components/EndpointDetail'
 import { EndpointForm } from './components/EndpointForm'
 import { EndpointList } from './components/EndpointList'
+import { IncidentDetail } from './components/IncidentDetail'
+import { IncidentList } from './components/IncidentList'
 import type { LogFilters } from './components/LogTable'
 import { LogTable } from './components/LogTable'
 import { Overview } from './components/Overview'
@@ -19,6 +21,9 @@ import type {
   Endpoint,
   EndpointAnalytics,
   EndpointCreate,
+  Incident,
+  IncidentDetail as IncidentDetailData,
+  IncidentStatus,
   MonitoringResult,
   Overview as OverviewData,
 } from './types'
@@ -32,6 +37,17 @@ export default function App() {
   const [filters, setFilters] = useState<LogFilters>(EMPTY_FILTERS)
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [analytics, setAnalytics] = useState<EndpointAnalytics | null>(null)
+  const [incidents, setIncidents] = useState<Incident[]>([])
+  const [selectedIncidentId, setSelectedIncidentId] = useState<number | null>(
+    null,
+  )
+  const [incidentDetail, setIncidentDetail] =
+    useState<IncidentDetailData | null>(null)
+  // Per incident rather than global, for the same reason as `checking`: acting
+  // on one incident must not disable the buttons on the others.
+  const [incidentBusy, setIncidentBusy] = useState<ReadonlySet<number>>(
+    new Set(),
+  )
 
   const [loading, setLoading] = useState(true)
   const [logsLoading, setLogsLoading] = useState(false)
@@ -45,12 +61,14 @@ export default function App() {
     try {
       // Requested in parallel: they are independent, and awaiting them in
       // sequence would make the dashboard as slow as the sum of both.
-      const [nextEndpoints, nextOverview] = await Promise.all([
+      const [nextEndpoints, nextOverview, nextIncidents] = await Promise.all([
         api.listEndpoints(),
         api.getOverview(),
+        api.listIncidents(),
       ])
       setEndpoints(nextEndpoints)
       setOverview(nextOverview)
+      setIncidents(nextIncidents)
       setError(null)
     } catch (err) {
       setError(
@@ -84,9 +102,27 @@ export default function App() {
     }
   }, [])
 
+  const loadIncidentDetail = useCallback(async (id: number) => {
+    try {
+      setIncidentDetail(await api.getIncident(id))
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Could not load the incident.',
+      )
+    }
+  }, [])
+
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    if (selectedIncidentId === null) {
+      setIncidentDetail(null)
+      return
+    }
+    void loadIncidentDetail(selectedIncidentId)
+  }, [selectedIncidentId, loadIncidentDetail])
 
   useEffect(() => {
     void loadLogs(filters)
@@ -105,7 +141,21 @@ export default function App() {
     await load()
     await loadLogs(filters)
     if (selectedId !== null) await loadAnalytics(selectedId)
-  }, [load, loadLogs, loadAnalytics, filters, selectedId])
+    // The expanded incident is refreshed as well, so that a check run from
+    // this screen is reflected in the timeline the user is looking at rather
+    // than leaving it stale until they reopen it.
+    if (selectedIncidentId !== null) {
+      await loadIncidentDetail(selectedIncidentId)
+    }
+  }, [
+    load,
+    loadLogs,
+    loadAnalytics,
+    loadIncidentDetail,
+    filters,
+    selectedId,
+    selectedIncidentId,
+  ])
 
   /**
    * Register an endpoint.
@@ -141,10 +191,31 @@ export default function App() {
     }
   }
 
+  async function handleIncidentStatus(id: number, status: IncidentStatus) {
+    setIncidentBusy((current) => new Set(current).add(id))
+    try {
+      await api.updateIncident(id, status)
+      await refreshAll()
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Could not update the incident.',
+      )
+    } finally {
+      setIncidentBusy((current) => {
+        const next = new Set(current)
+        next.delete(id)
+        return next
+      })
+    }
+  }
+
   async function handleDelete(id: number) {
     try {
       await api.deleteEndpoint(id)
       if (selectedId === id) setSelectedId(null)
+      // An endpoint's incidents are deleted with it, so an expanded incident
+      // belonging to it would otherwise be refetched and 404.
+      if (incidentDetail?.endpoint_id === id) setSelectedIncidentId(null)
       await refreshAll()
     } catch (err) {
       setError(
@@ -169,6 +240,24 @@ export default function App() {
         {error && <p className="card error">{error}</p>}
 
         {overview && <Overview data={overview} />}
+
+        <IncidentList
+          incidents={incidents}
+          endpoints={endpoints}
+          onStatusChange={handleIncidentStatus}
+          onSelect={(id) =>
+            setSelectedIncidentId(id === selectedIncidentId ? null : id)
+          }
+          selectedId={selectedIncidentId}
+          busy={incidentBusy}
+        />
+
+        {incidentDetail && (
+          <IncidentDetail
+            data={incidentDetail}
+            onClose={() => setSelectedIncidentId(null)}
+          />
+        )}
 
         {loading ? (
           <p className="card muted">Loading endpoints…</p>

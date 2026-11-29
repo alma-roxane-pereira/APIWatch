@@ -202,3 +202,56 @@ actually caused it, how it was fixed, and the test that prevents a regression.
 - **Lesson:** fixing one implicit behaviour exposed another that the first had
   been masking. `read_text` was doing two things silently, and only one of them
   was the problem.
+
+### BUG-009 - an incident could report a negative outage duration
+
+- **Date:** 2026-11-29
+- **Symptom:** a route test closing an incident by hand asserted
+  `duration_seconds > 0` and got `-7319.3`.
+- **How it was found:** by a test, but not by a test written for it. The
+  assertion was incidental to what that test was checking.
+- **Root cause:** two faults with one symptom.
+  1. **The test was wrong.** Its fixture pinned `NOW` to 12:00 UTC on the
+     current date while the real clock was at 09:28 UTC, so the fixture's
+     "30 minutes ago" was still two hours in the future. Every other test in
+     the file was unaffected because they compare fixture times with each
+     other. The manual-close route is the one path that stamps the *real*
+     clock, so only it mixed the two.
+  2. **The code was also wrong.** Nothing prevented `resolved_at` from
+     preceding `started_at`. A negative outage length is not a value any
+     caller can use, and the same shape is reachable in production from a
+     clock that steps backwards, or from a check timestamp recorded ahead of
+     the local clock.
+- **Fix:** the fixture is anchored to `utcnow()`, since the code under test
+  reads the real clock. Separately, `set_status` now floors the recovery time
+  at the incident start, because an incident cannot recover before it began.
+- **Regression test:** `test_a_recovery_cannot_precede_the_start`, which
+  supplies a clock two hours behind the recorded start and asserts the
+  duration is 0 rather than negative.
+- **Lesson:** a frozen clock in a test is only safe when the code under test
+  never reads the real one. Mixing the two produced a failure that looked like
+  a product bug, was partly a test bug, and turned out to be both.
+
+### BUG-010 - a verification script reported the opposite of the truth
+
+- **Date:** 2026-11-29
+- **Symptom:** a live check of the new incident threshold printed
+  `failure 1 -> incidents: 1`, meaning an incident had opened on the very
+  first failure. That contradicted both the configured threshold of three and
+  254 passing tests.
+- **Root cause:** again two faults.
+  1. An earlier development server was still bound to port 8000. The newly
+     started one could not bind, exited, and the old build, which had no
+     incidents router, kept serving. `GET /api/incidents` was returning 404.
+  2. The script counted results with `len(json.loads(body))` and never looked
+     at the status code. A 404 body is `{"detail": "Not Found"}`, a mapping of
+     length **one**, so the error was counted as one incident.
+- **Fix:** the measurement helper now fails loudly on any non-200 status
+  instead of measuring the error body, and the port is cleared before a
+  restart rather than assumed free. Re-run, the behaviour was correct: nothing
+  on the first two failures, one incident on the third.
+- **Lesson:** the fault was in the instrument, not the system, and it reported
+  a plausible wrong answer rather than an obvious error. `len()` over parsed
+  JSON is not a count until the status code has been checked. The tests were
+  right and the live reading was wrong, which is the reverse of BUG-002 and a
+  reminder that neither source outranks the other.

@@ -27,6 +27,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 from sqlalchemy.orm import Session
 
+from . import incidents
 from .config import settings
 from .health import classify_result
 from .models import Endpoint, ErrorType, HealthStatus, MonitoringResult, utcnow
@@ -286,12 +287,23 @@ async def perform_check(
 def record_check(
     db: Session, endpoint: Endpoint, outcome: CheckOutcome
 ) -> MonitoringResult:
-    """Persist an outcome and advance the endpoint's schedule.
+    """Persist an outcome, advance the schedule, and update incident state.
 
     next_check_at is set relative to the current time rather than to its
     previous value. Advancing from the previous value would make a monitor
     that fell behind, after a restart or a long outage, try to catch up by
     firing a burst of checks for every interval it missed.
+
+    Incident evaluation happens here rather than in each caller. A scheduled
+    check and a manually triggered one must produce identical incident
+    behaviour, and putting it in the one function that persists a result is
+    what makes it impossible for a call path to forget. The URL policy is
+    structured the same way and for the same reason.
+
+    The result row, the endpoint's new status and any incident change are
+    committed together in one transaction. Committing separately would allow a
+    recorded failure with no incident, or an incident referring to a check
+    that was never stored.
     """
     record = MonitoringResult(
         endpoint_id=endpoint.id,
@@ -305,6 +317,16 @@ def record_check(
 
     endpoint.last_status = outcome.result
     endpoint.next_check_at = utcnow() + timedelta(seconds=endpoint.interval_seconds)
+
+    # Flushed before evaluating, so that the incident logic sees this check in
+    # the failure run it queries. Without the flush the newest result would be
+    # pending in the session and invisible to the query, and the run would be
+    # one check short on every evaluation.
+    db.flush()
+
+    incidents.update_for_check(
+        db, endpoint, outcome.result, checked_at=record.checked_at
+    )
 
     db.commit()
     return record

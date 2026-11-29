@@ -41,6 +41,12 @@ class Settings(BaseSettings):
     # user can make the server probe its own internal network.
     allow_private_destinations: bool = False
 
+    # Consecutive failed checks before an incident is opened. One failed
+    # check is frequently a blip, and an alert for every one of them is an
+    # alert people silence. Three trades a little detection latency for a
+    # large reduction in noise.
+    incident_failure_threshold: int = 3
+
     # Set false to run the API without background monitoring, which the test
     # suite does so that no test depends on a live scheduler.
     scheduler_enabled: bool = True

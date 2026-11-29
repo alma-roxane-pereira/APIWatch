@@ -61,6 +61,23 @@ class ErrorType:
     INTERNAL_ERROR = "internal_error"
 
 
+class IncidentStatus:
+    """Lifecycle states of an incident.
+
+    OPEN and INVESTIGATING are both unresolved; the difference records whether
+    a person has picked it up. Keeping them distinct means "nobody has looked
+    at this yet" is answerable, which is the question that matters when
+    several things are broken at once.
+    """
+
+    OPEN = "open"
+    INVESTIGATING = "investigating"
+    RESOLVED = "resolved"
+
+    UNRESOLVED = (OPEN, INVESTIGATING)
+    ALL = (OPEN, INVESTIGATING, RESOLVED)
+
+
 class Endpoint(Base):
     """An API endpoint registered for monitoring."""
 
@@ -105,6 +122,12 @@ class Endpoint(Base):
 
     created_at: Mapped[datetime] = mapped_column(
         UtcDateTime, default=utcnow
+    )
+
+    incidents: Mapped[list["Incident"]] = relationship(
+        back_populates="endpoint",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )
 
     results: Mapped[list["MonitoringResult"]] = relationship(
@@ -168,4 +191,86 @@ class MonitoringResult(Base):
         return (
             f"<MonitoringResult endpoint_id={self.endpoint_id} "
             f"result={self.result!r} status={self.status_code}>"
+        )
+
+
+class Incident(Base):
+    """A period during which an endpoint was failing.
+
+    An incident is not one failed check. It is opened only once an endpoint
+    has failed a configured number of times in a row, because a single failed
+    check is frequently a blip and an alert for every one of them is an alert
+    people turn off.
+
+    started_at is the time of the **first** failure in the run, not the time
+    the threshold was crossed. The outage began when the endpoint started
+    failing; the threshold is only when this system became confident enough to
+    say so. Recording the later time would understate every outage by roughly
+    the threshold times the interval.
+    """
+
+    __tablename__ = "incidents"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    endpoint_id: Mapped[int] = mapped_column(
+        ForeignKey("endpoints.id", ondelete="CASCADE")
+    )
+
+    title: Mapped[str] = mapped_column(String(200))
+
+    status: Mapped[str] = mapped_column(
+        String(20), default=IncidentStatus.OPEN, index=True
+    )
+
+    # The failure category seen most often during the incident. Stored rather
+    # than recomputed so that the reason an incident was opened survives the
+    # retention policy trimming its underlying check records.
+    error_type: Mapped[str | None] = mapped_column(String(32), default=None)
+
+    # When the endpoint first failed in this run, not when the threshold was
+    # crossed. See the class docstring.
+    started_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
+
+    last_failure_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
+
+    # Null while unresolved. Also the flag for "currently failing", which is
+    # why queries filter on it rather than on status: status has two
+    # unresolved values and this has one meaning.
+    resolved_at: Mapped[datetime | None] = mapped_column(
+        UtcDateTime, default=None
+    )
+
+    failure_count: Mapped[int] = mapped_column(Integer, default=1)
+
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
+
+    endpoint: Mapped["Endpoint"] = relationship(back_populates="incidents")
+
+    __table_args__ = (
+        # Every incident query either lists one endpoint's incidents or finds
+        # the unresolved ones.
+        Index("ix_incidents_endpoint_resolved", "endpoint_id", "resolved_at"),
+    )
+
+    @property
+    def duration_seconds(self) -> float | None:
+        """How long the outage lasted, or None while it continues.
+
+        Measured to the recovery, not to the present moment: an ongoing
+        incident has no duration yet, and returning a growing number would
+        make the value depend on when it was read.
+        """
+        if self.resolved_at is None:
+            return None
+        return (self.resolved_at - self.started_at).total_seconds()
+
+    @property
+    def is_resolved(self) -> bool:
+        return self.resolved_at is not None
+
+    def __repr__(self) -> str:
+        return (
+            f"<Incident id={self.id} endpoint_id={self.endpoint_id} "
+            f"status={self.status!r} failures={self.failure_count}>"
         )
