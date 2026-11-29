@@ -92,3 +92,57 @@ actually caused it, how it was fixed, and the test that prevents a regression.
 - **Lesson:** a defence that works for a reason other than the intended one is
   not a defence. Stubbing DNS removed the coincidence and revealed the real
   behaviour.
+
+### BUG-005 - the response-time trend double-counted failed checks
+
+- **Date:** 2026-11-29
+- **Symptom:** an endpoint with four recorded checks reported `checks=8` in its
+  trend bucket, while `latency_samples` and `failures` both read 4.
+- **How it was found:** not by a test. The analytics suite was green. The
+  numbers were read off a live endpoint after running real checks, and the
+  totals did not agree with each other: four checks cannot be eight.
+- **Root cause:** `response_time_trend` tracked two counters, latency samples
+  and failures, and derived the bucket's check total as their sum. A failed
+  check that returned an HTTP status belongs to both: it is a failure, and its
+  duration is a genuine latency measurement because a response did arrive. Such
+  a check was therefore counted twice.
+- **Why the tests missed it:** the existing failure test used a timeout, where
+  `status_code` is `None`. In that case the two counters are disjoint and the
+  sum is correct, so the test passed while the defect was present for every
+  HTTP 4xx and 5xx failure, which is the common case.
+- **Fix:** a separate counter increments once per row, and the bucket reports
+  that instead of a derived sum.
+- **Regression tests:**
+  `test_a_failure_with_a_status_code_is_counted_once` reproduces the exact
+  case, and `test_check_total_equals_the_number_of_rows` asserts the invariant
+  across a mix of outcomes so the arithmetic cannot drift again. Both were
+  confirmed to fail against the old code before the fix was applied.
+- **Lesson:** a passing suite proves the cases that were written, not the
+  behaviour. Two tests covered failures and both used the one failure shape
+  where the bug is invisible. Reading real output found in a minute what the
+  tests could not.
+
+### BUG-006 - source file written in the wrong encoding, then made worse
+
+- **Date:** 2026-11-29
+- **Symptom:** a script could not read `EndpointList.tsx`:
+  `UnicodeDecodeError: 'utf-8' codec can't decode byte 0x97 in position 460`.
+- **Root cause:** an earlier patch script called `write_text` without an
+  encoding, so Python used this machine's default of cp1252. The em dash and
+  ellipsis in that file were stored as single cp1252 bytes, which no UTF-8
+  reader can decode.
+- **The second, worse bug:** the first repair decoded cp1252 and wrote the
+  result with `write_text` again. In text mode Python translates every newline
+  to the platform ending, so each existing `\r\n` became `\r\r\n` and the
+  file gained a blank line after every line. The repair was more damaging than
+  the original fault.
+- **Fix:** the final repair reads and writes bytes, so nothing is translated,
+  and normalises the file to LF to match `.gitattributes`. Every patch script
+  now passes an explicit encoding, or operates on bytes.
+- **Detection:** a sweep decodes every source file as UTF-8 and reports any
+  that fail, which is how the single affected file was identified rather than
+  guessed at.
+- **Lesson:** two defaults caused this, both invisible at the call site:
+  `write_text` uses the platform encoding, and text mode rewrites newlines.
+  When repairing a file, operate on bytes, and check the result rather than
+  assuming the repair worked.

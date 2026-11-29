@@ -404,6 +404,81 @@ class TestResponseTimeTrend:
         assert trend[-1].failures == 1
         assert trend[-1].checks == 2
 
+    def test_a_failure_with_a_status_code_is_counted_once(
+        self, db_session, endpoint
+    ):
+        """A failed check that returned a status must not be counted twice.
+
+        Such a check belongs to three series at once: it is a check, it is a
+        failure, and its duration is a real latency measurement because a
+        response did arrive. The original implementation derived the check
+        total as samples + failures, which counted this case twice and
+        reported four checks as eight.
+
+        The earlier failure test used a timeout, where status_code is None and
+        the two sets do not overlap, so it passed while the bug was present.
+        """
+        for index in range(4):
+            add_result(
+                db_session,
+                endpoint.id,
+                result=HealthStatus.FAILED,
+                minutes_ago=index,
+                response_time_ms=200.0,
+                status_code=404,
+                error_type=ErrorType.HTTP_CLIENT_ERROR,
+            )
+
+        trend = analytics.response_time_trend(
+            db_session, endpoint.id, hours=24, buckets=24, now=NOW
+        )
+        bucket = trend[-1]
+
+        assert bucket.checks == 4
+        assert bucket.failures == 4
+        # The latency is still a real measurement: the response arrived.
+        assert bucket.average_ms == 200.0
+
+    def test_check_total_equals_the_number_of_rows(self, db_session, endpoint):
+        """Whatever the mix of outcomes, the totals must add up.
+
+        Stated as an invariant rather than a specific case, so any future
+        change to the categorisation cannot quietly break the arithmetic.
+        """
+        add_result(
+            db_session, endpoint.id, result=HealthStatus.OPERATIONAL, minutes_ago=1
+        )
+        add_result(
+            db_session,
+            endpoint.id,
+            result=HealthStatus.DEGRADED,
+            minutes_ago=2,
+            response_time_ms=3000.0,
+        )
+        add_result(
+            db_session,
+            endpoint.id,
+            result=HealthStatus.FAILED,
+            minutes_ago=3,
+            status_code=500,
+            error_type=ErrorType.HTTP_SERVER_ERROR,
+        )
+        add_result(
+            db_session,
+            endpoint.id,
+            result=HealthStatus.FAILED,
+            minutes_ago=4,
+            status_code=None,
+            error_type=ErrorType.TIMEOUT,
+        )
+
+        trend = analytics.response_time_trend(
+            db_session, endpoint.id, hours=24, buckets=24, now=NOW
+        )
+
+        assert sum(point.checks for point in trend) == 4
+        assert sum(point.failures for point in trend) == 2
+
     def test_zero_buckets_is_rejected(self, db_session, endpoint):
         with pytest.raises(ValueError):
             analytics.response_time_trend(db_session, endpoint.id, buckets=0)

@@ -66,3 +66,29 @@ accepted into the project, with the reasoning behind each decision.
 - **Resolution:** used the numeric literal `422`. The number is fixed by the
   HTTP specification, whereas the constant's name has now changed once and may
   change again.
+
+### REVIEW-006 - status colours were indistinguishable to colourblind readers
+
+- **Date:** 2026-11-29
+- **File:** `frontend/src/index.css`
+- **Problem found:** the green `#3fb950` used for *operational* and the amber
+  `#d29922` used for *degraded* were measured at a colour difference of 5.1
+  under simulated protanopia, against a target of 8 and a hard floor of 6. A
+  red-green colourblind reader could not tell the two states apart by colour.
+- **How it was found:** the palette was run through a validator rather than
+  judged by eye. The two colours look obviously different to normal vision,
+  which is exactly why the problem would not have been noticed.
+- **Why it mattered:** the status badge is the primary signal in the interface.
+  Each badge does also carry its status as text, which keeps the dashboard
+  usable rather than broken, but colour was intended to be readable at a
+  glance and for a portion of readers it was not.
+- **Resolution:** under protanopia both greens and ambers collapse toward
+  yellow, so hue cannot separate them; the fix is lightness. The green was
+  darkened to `#2ea043` and the amber lightened to `#f0c850`, raising the
+  measured difference to 17.1. The reasoning is recorded in a comment at the
+  top of the stylesheet so a future change does not undo it.
+- **Note:** the validator also flags the lightened amber as outside the
+  lightness band for categorical series fills. That check governs chart series
+  colours; these are badge text and borders on a dark surface, where the
+  brighter value helps contrast. The deviation is deliberate and noted rather
+  than silently ignored.

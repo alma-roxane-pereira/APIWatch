@@ -61,3 +61,69 @@ export interface MonitoringResult {
   error_detail: string | null
   checked_at: string
 }
+
+/** One bucket of a response-time series. */
+export interface TrendPoint {
+  start: string
+  end: string
+  checks: number
+  /** Null when nothing answered in this bucket, so a chart can draw a gap. */
+  average_ms: number | null
+  failures: number
+}
+
+/** A comparison of recent response times against an earlier baseline. */
+export interface DegradationSignal {
+  baseline_average_ms: number | null
+  recent_average_ms: number | null
+  change_percent: number | null
+  is_degrading: boolean
+  /** Why the verdict is what it is, including "not enough samples". */
+  reason: string
+}
+
+export interface SlowestEndpoint {
+  endpoint_id: number
+  name: string
+  average_response_ms: number
+}
+
+/** Platform-wide dashboard figures. */
+export interface Overview {
+  total_endpoints: number
+  active_endpoints: number
+  status_counts: Record<string, number>
+  total_checks: number
+  up_checks: number
+  down_checks: number
+  /** Null when nothing has been checked: unknown, not perfect. */
+  uptime_percent: number | null
+  average_response_ms: number | null
+  minimum_response_ms: number | null
+  maximum_response_ms: number | null
+  latency_samples: number
+  error_counts: Record<string, number>
+  window_hours: number
+  slowest_endpoints: SlowestEndpoint[]
+}
+
+/** Dashboard figures for one endpoint. */
+export interface EndpointAnalytics {
+  endpoint_id: number
+  name: string
+  url: string
+  last_status: string
+  total_checks: number
+  up_checks: number
+  down_checks: number
+  uptime_percent: number | null
+  average_response_ms: number | null
+  minimum_response_ms: number | null
+  maximum_response_ms: number | null
+  latency_samples: number
+  error_counts: Record<string, number>
+  consecutive_failures: number
+  window_hours: number
+  trend: TrendPoint[]
+  degradation: DegradationSignal
+}

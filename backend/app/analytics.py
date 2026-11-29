@@ -256,6 +256,11 @@ def response_time_trend(
     )
     rows = db.execute(stmt).all()
 
+    # Four parallel series, because a check can belong to more than one of
+    # them. A failed check that returned an HTTP status counts as a check, as
+    # a failure, and as a latency sample, so counting checks as the sum of the
+    # others would count it twice.
+    counts = [0] * buckets
     totals = [0.0] * buckets
     samples = [0] * buckets
     failures = [0] * buckets
@@ -265,6 +270,8 @@ def response_time_trend(
         index = min(int(offset), buckets - 1)
         if index < 0:
             continue
+
+        counts[index] += 1
 
         if result == HealthStatus.FAILED:
             failures[index] += 1
@@ -282,7 +289,7 @@ def response_time_trend(
             TrendPoint(
                 start=start,
                 end=start + bucket_span,
-                checks=samples[index] + failures[index],
+                checks=counts[index],
                 average_ms=(
                     round(totals[index] / samples[index], 2)
                     if samples[index]

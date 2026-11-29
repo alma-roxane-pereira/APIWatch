@@ -1,6 +1,12 @@
 /** Typed client for the APIWatch backend. */
 
-import type { Endpoint, EndpointCreate, MonitoringResult } from './types'
+import type {
+  Endpoint,
+  EndpointAnalytics,
+  EndpointCreate,
+  MonitoringResult,
+  Overview,
+} from './types'
 
 const BASE = '/api'
 
@@ -88,4 +94,35 @@ export const api = {
   /** Recent checks for one endpoint, most recent first. */
   getHistory: (id: number, limit = 20) =>
     request<MonitoringResult[]>(`/endpoints/${id}/history?limit=${limit}`),
+
+  /** Platform-wide dashboard figures. */
+  getOverview: (hours = 24) =>
+    request<Overview>(`/analytics/overview?hours=${hours}`),
+
+  /** Availability, latency, trend and degradation for one endpoint. */
+  getEndpointAnalytics: (id: number, hours = 24, buckets = 24) =>
+    request<EndpointAnalytics>(
+      `/endpoints/${id}/analytics?hours=${hours}&buckets=${buckets}`,
+    ),
+
+  /**
+   * The monitoring log, optionally filtered.
+   *
+   * Empty filter values are dropped rather than sent as empty strings, which
+   * the backend would reject or treat as a literal value to match.
+   */
+  getLogs: (
+    filters: {
+      endpointId?: string
+      result?: string
+      errorType?: string
+    } = {},
+    limit = 100,
+  ) => {
+    const params = new URLSearchParams({ limit: String(limit) })
+    if (filters.endpointId) params.set('endpoint_id', filters.endpointId)
+    if (filters.result) params.set('result', filters.result)
+    if (filters.errorType) params.set('error_type', filters.errorType)
+    return request<MonitoringResult[]>(`/logs?${params.toString()}`)
+  },
 }

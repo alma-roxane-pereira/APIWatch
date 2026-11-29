@@ -8,11 +8,13 @@ interface Props {
   onCheck: (id: number) => void
   /** Ids of endpoints with a check in flight, so each row can show progress. */
   checking: ReadonlySet<number>
+  selectedId: number | null
+  onSelect: (id: number) => void
 }
 
 /** Format a timestamp as a short local time, or a dash when absent. */
 function formatTime(iso: string | null): string {
-  if (!iso) return '—'
+  if (!iso) return 'â€”'
   return new Date(iso).toLocaleTimeString()
 }
 
@@ -30,7 +32,14 @@ function statusClass(status: string): string {
   }
 }
 
-export function EndpointList({ endpoints, onDelete, onCheck, checking }: Props) {
+export function EndpointList({
+  endpoints,
+  onDelete,
+  onCheck,
+  checking,
+  selectedId,
+  onSelect,
+}: Props) {
   if (endpoints.length === 0) {
     return (
       <div className="card empty">
@@ -60,14 +69,26 @@ export function EndpointList({ endpoints, onDelete, onCheck, checking }: Props) 
         </thead>
         <tbody>
           {endpoints.map((endpoint) => (
-            <tr key={endpoint.id}>
+            <tr
+              key={endpoint.id}
+              className={selectedId === endpoint.id ? 'selected' : undefined}
+            >
               <td>
                 <span className={statusClass(endpoint.last_status)}>
                   {endpoint.last_status}
                 </span>
               </td>
               <td>
-                {endpoint.name}
+                {/* A button rather than a clickable row: a row is not
+                    focusable or announced as interactive, so keyboard and
+                    screen-reader users could not open the analytics. */}
+                <button
+                  className="link"
+                  onClick={() => onSelect(endpoint.id)}
+                  aria-expanded={selectedId === endpoint.id}
+                >
+                  {endpoint.name}
+                </button>
                 {endpoint.has_headers && (
                   <span className="tag" title="Custom headers are configured">
                     headers
@@ -88,7 +109,7 @@ export function EndpointList({ endpoints, onDelete, onCheck, checking }: Props) 
                   onClick={() => onCheck(endpoint.id)}
                   disabled={checking.has(endpoint.id)}
                 >
-                  {checking.has(endpoint.id) ? 'Checking…' : 'Check now'}
+                  {checking.has(endpoint.id) ? 'Checkingâ€¦' : 'Check now'}
                 </button>
                 <button
                   className="ghost danger"
