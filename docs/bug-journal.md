@@ -5,7 +5,7 @@ actually caused it, how it was fixed, and the test that prevents a regression.
 
 ## Template
 
-### BUG-000 — short title
+### Entry template (not a bug)
 
 - **Date:**
 - **Symptom:** what was observed, including exact error text

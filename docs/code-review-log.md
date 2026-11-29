@@ -5,7 +5,7 @@ accepted into the project, with the reasoning behind each decision.
 
 ## Template
 
-### REVIEW-000 — short title
+### Entry template (not a finding)
 
 - **Date:**
 - **File / feature:**
