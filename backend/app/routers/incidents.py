@@ -4,10 +4,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .. import diagnosis as diagnosis_service
 from .. import incidents as incident_service
 from ..db import get_db
-from ..models import Incident, IncidentStatus, MonitoringResult
+from ..models import Diagnosis, Incident, IncidentStatus, MonitoringResult
 from ..schemas import (
+    DiagnosisRead,
     IncidentDetailRead,
     IncidentRead,
     IncidentUpdate,
@@ -168,3 +170,120 @@ def update_incident(
 
     db.commit()
     return _to_read(incident)
+
+
+def _latest_diagnosis(db: Session, incident_id: int) -> Diagnosis | None:
+    """The most recent stored diagnosis for an incident, if any."""
+    stmt = (
+        select(Diagnosis)
+        .where(Diagnosis.incident_id == incident_id)
+        .order_by(Diagnosis.created_at.desc(), Diagnosis.id.desc())
+    )
+    return db.scalars(stmt).first()
+
+
+def _diagnosis_to_read(record: Diagnosis, incident: Incident) -> DiagnosisRead:
+    """Build the response, computing staleness against the live incident."""
+    return DiagnosisRead(
+        id=record.id,
+        incident_id=record.incident_id,
+        probable_cause=record.probable_cause,
+        category=record.category,
+        confidence=record.confidence,
+        reasoning=record.reasoning,
+        recommended_actions=list(record.recommended_actions or []),
+        needs_more_data=record.needs_more_data,
+        model=record.model,
+        input_tokens=record.input_tokens,
+        output_tokens=record.output_tokens,
+        checks_sampled=record.checks_sampled,
+        created_at=record.created_at,
+        is_stale=diagnosis_service.is_stale(
+            incident, record.created_at, record.diagnosed_failure_count
+        ),
+    )
+
+
+@router.get("/{incident_id}/diagnosis", response_model=DiagnosisRead)
+def get_diagnosis(incident_id: int, db: Session = Depends(get_db)):
+    """The stored diagnosis for an incident.
+
+    Separate from the POST so that a page can display an existing diagnosis
+    without triggering a paid call by loading. A GET that silently spent money
+    would be a trap for any client that retries or prefetches.
+    """
+    incident = _get_or_404(db, incident_id)
+
+    record = _latest_diagnosis(db, incident_id)
+    if record is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="This incident has not been diagnosed.",
+        )
+    return _diagnosis_to_read(record, incident)
+
+
+@router.post("/{incident_id}/diagnose", response_model=DiagnosisRead)
+def diagnose_incident(
+    incident_id: int,
+    db: Session = Depends(get_db),
+    force: bool = Query(
+        default=False,
+        description=(
+            "Re-run the analysis even when a current diagnosis exists. Each "
+            "run costs money, so the default reuses an unchanged answer."
+        ),
+    ),
+):
+    """Analyse an incident and store the result.
+
+    An existing diagnosis is reused unless the incident has changed since it
+    was produced, or `force` is set. The call is billed per use and is not
+    deterministic, so re-running it on an unchanged incident would spend money
+    to obtain a differently worded version of the same answer.
+
+    Returns 503 when the analysis provider is unavailable, with a reason and
+    whether retrying could help. It does not fabricate a diagnosis and does
+    not return a success containing nothing.
+    """
+    incident = _get_or_404(db, incident_id)
+
+    existing = _latest_diagnosis(db, incident_id)
+    if existing is not None and not force:
+        stale = diagnosis_service.is_stale(
+            incident, existing.created_at, existing.diagnosed_failure_count
+        )
+        if not stale:
+            return _diagnosis_to_read(existing, incident)
+
+    evidence = diagnosis_service.build_evidence(db, incident)
+    outcome = diagnosis_service.diagnose(evidence)
+
+    if isinstance(outcome, diagnosis_service.DiagnosisUnavailable):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "reason": outcome.reason,
+                "detail": outcome.detail,
+                "is_retryable": outcome.is_retryable,
+            },
+        )
+
+    parsed, model_used = outcome
+
+    record = Diagnosis(
+        incident_id=incident.id,
+        probable_cause=parsed.probable_cause,
+        category=parsed.category,
+        confidence=parsed.confidence,
+        reasoning=parsed.reasoning,
+        recommended_actions=list(parsed.recommended_actions),
+        needs_more_data=parsed.needs_more_data,
+        model=model_used,
+        checks_sampled=evidence["checks_sampled"],
+        diagnosed_failure_count=incident.failure_count,
+    )
+    db.add(record)
+    db.commit()
+
+    return _diagnosis_to_read(record, incident)

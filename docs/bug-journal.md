@@ -255,3 +255,64 @@ actually caused it, how it was fixed, and the test that prevents a regression.
   JSON is not a count until the status code has been checked. The tests were
   right and the live reading was wrong, which is the reverse of BUG-002 and a
   reminder that neither source outranks the other.
+
+### BUG-011 - the commonest diagnosis failure reported the least useful reason
+
+- **Date:** 2026-11-29
+- **Symptom:** with no provider credential configured, `POST
+  /api/incidents/2/diagnose` returned the right status, 503, with the wrong
+  explanation: `{"reason": "invalid_response", "detail": "The provider response
+  could not be interpreted."}`. The expected answer was `no_credentials` with
+  the name of the variable to set.
+- **How it was found:** by calling the live endpoint. The unit test for this
+  exact case was passing.
+- **Root cause:** `build_client` assumed that constructing the provider client
+  without a credential would raise, and returned `None` when it did. It does
+  not. The constructor resolves credentials lazily and succeeds, and the
+  failure surfaces at request time as a **plain `builtins.TypeError`** - not
+  `AuthenticationError`, not `APIStatusError`, not even a subclass of the
+  SDK's own base error. It therefore fell past five specific handlers into the
+  broad one at the end, which exists to stop an unexpected provider failure
+  taking down the request and reports `invalid_response`.
+- **Why the test passed:** the test monkeypatched `build_client` to return
+  `None` and then asserted that the `no_credentials` branch was taken. It
+  proved the branch worked while saying nothing about whether `build_client`
+  ever returns `None`. **The stub replaced exactly the code that was broken.**
+- **Fix:** `build_client` now asks the constructed client which credential it
+  resolved, reading `api_key`, `auth_token` and `credentials` - all three are
+  `None` when there is none. Reading the client rather than the environment
+  keeps the SDK's own credential precedence authoritative instead of
+  reimplementing it. Separately, a `TypeError` mentioning authentication is
+  caught and mapped, so a credential that disappears between the check and the
+  call is still reported correctly.
+- **Regression tests:** three in `tests/test_diagnosis.py`. The first deletes
+  the environment variables and calls the **real** `build_client`, so the
+  detection itself is under test; it fails against the old code. The second
+  simulates the call-time `TypeError`. The third asserts that an unrelated
+  `TypeError` is *not* mislabelled as a missing credential, so a genuine
+  programming error does not send a developer hunting for a key.
+- **Lesson:** a mock of the thing under test proves only that the code around
+  it works. This is the third distinct version of the same mistake this week -
+  BUG-003's fixture diverged from production, BUG-007's enabled a pragma
+  production lacked, and here a stub stood in for the function that was wrong.
+  Each time, the suite was green and the live system was not.
+
+### BUG-012 - the frozen test clock, for the third time
+
+- **Date:** 2026-11-29
+- **Symptom:** three diagnosis tests failed because queries returned no rows
+  for data the fixtures had just inserted.
+- **Root cause:** the module pinned `NOW` to a literal two hours ahead of the
+  real clock. Evidence windows for an unresolved incident end at the real
+  "now", so every seeded check fell outside its own window.
+- **Why it recurred:** BUG-009 was the same fault, and the fix was applied to
+  the one file that had it rather than adopted as a convention. The next file
+  written reproduced it.
+- **Fix:** `REFERENCE_NOW`, anchored to `utcnow()`, now lives in
+  `conftest.py` with the reasoning attached, and test modules import it. A
+  frozen literal remains correct where every comparison is between the
+  fixture's own timestamps; the comment states that condition so the next
+  reader can tell which case they are in.
+- **Lesson:** fixing an instance is not fixing a class. The first fix left no
+  trace anywhere the next test file would be written, which is why the same
+  bug arrived two days running.

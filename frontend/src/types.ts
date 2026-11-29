@@ -159,3 +159,45 @@ export interface Incident {
 export interface IncidentDetail extends Incident {
   results: MonitoringResult[]
 }
+
+export type DiagnosisCategory =
+  | 'service_down'
+  | 'service_overloaded'
+  | 'network_or_dns'
+  | 'tls_certificate'
+  | 'upstream_dependency'
+  | 'configuration_or_contract_change'
+  | 'monitor_misconfiguration'
+  | 'rate_limited'
+  | 'unknown'
+
+/**
+ * A stored AI diagnosis of an incident.
+ *
+ * is_stale means the incident has changed since this was produced, so the
+ * answer describes an earlier state of the outage. Shown rather than hidden,
+ * because an old diagnosis is still evidence; it just needs labelling.
+ */
+export interface Diagnosis {
+  id: number
+  incident_id: number
+  probable_cause: string
+  category: DiagnosisCategory
+  confidence: 'low' | 'medium' | 'high'
+  reasoning: string
+  recommended_actions: string[]
+  needs_more_data: boolean
+  model: string
+  input_tokens: number | null
+  output_tokens: number | null
+  checks_sampled: number
+  created_at: string
+  is_stale: boolean
+}
+
+/** Why a diagnosis could not be produced. */
+export interface DiagnosisUnavailable {
+  reason: string
+  detail: string
+  is_retryable: boolean
+}

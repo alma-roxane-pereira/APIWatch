@@ -793,3 +793,100 @@ button.small {
   padding: 0.25rem 0.6rem;
   font-size: 0.8rem;
 }
+
+/* ---------------------------------------------------------------------------
+   Diagnosis
+
+   The confidence pills reuse the validated status colours, for the reason
+   recorded above: those steps were chosen by measuring colour distance under
+   simulated protanopia, and a new hue picked by eye would undo that. Each
+   pill also carries its word, so confidence is never conveyed by colour
+   alone.
+   --------------------------------------------------------------------------- */
+
+.diagnosis-head {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin: 0.75rem 0 0;
+}
+
+.diagnosis-cause {
+  margin: 0.75rem 0 0;
+  font-size: 1.05rem;
+  line-height: 1.5;
+}
+
+.diagnosis-reasoning {
+  margin: 0;
+  line-height: 1.6;
+  color: var(--text);
+}
+
+.diagnosis-provenance {
+  margin-top: 1.25rem;
+  font-size: 0.8rem;
+  border-top: 1px solid var(--border);
+  padding-top: 0.6rem;
+}
+
+.action-list {
+  margin: 0.5rem 0 0;
+  padding-left: 1.3rem;
+  line-height: 1.6;
+}
+
+.action-list li {
+  margin-bottom: 0.3rem;
+}
+
+.pill-category {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+/* High confidence is not green. Green reads as "this is fine", and a
+   confident diagnosis of an outage is the opposite of fine. Neutral text
+   carries it instead, leaving the status colours to mean service health. */
+.pill-confidence-high {
+  background: color-mix(in srgb, var(--text) 14%, transparent);
+  color: var(--text);
+}
+
+.pill-confidence-medium {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: var(--warn);
+}
+
+.pill-confidence-low {
+  background: color-mix(in srgb, var(--muted) 20%, transparent);
+  color: var(--muted);
+}
+
+.pill-thin {
+  background: color-mix(in srgb, var(--muted) 20%, transparent);
+  color: var(--muted);
+}
+
+.notice {
+  margin: 0.75rem 0 0;
+  padding: 0.6rem 0.8rem;
+  border-radius: 8px;
+  border-left: 3px solid var(--warn);
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  line-height: 1.5;
+}
+
+button.primary {
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  color: #0b0f14;
+  font-weight: 600;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+button.primary:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

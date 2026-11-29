@@ -126,3 +126,36 @@ accepted into the project, with the reasoning behind each decision.
   verifies. It is usually shorter, written faster and reviewed less, which
   makes it likelier to be wrong, and when it is wrong it undermines trust in
   the thing that was actually correct.
+
+### REVIEW-009 - the response schema did not publish its own closed set
+
+- **Generated code:** `DiagnosisRead.category` and `.confidence` were typed as
+  `str`, while the model's output schema constrained both to `Literal` sets.
+- **The problem:** the stored values were always valid, because everything
+  written to the column came through the validated output schema. But the
+  published API contract said `string`, so the frontend's nine-value union was
+  backed by nothing, and `CATEGORY_LABELS[category]` was an unchecked lookup
+  against a set the API never promised.
+- **How it was caught:** by extracting the enum from the generated OpenAPI
+  document and comparing it with the TypeScript union. The field names matched
+  exactly; the enum comparison returned False.
+- **Change:** the two closed sets are named once in `diagnosis.py` and
+  imported by `schemas.py`, so the model's output contract and the API's
+  response contract are the same declaration. The OpenAPI document now
+  publishes both enums and they match the frontend union exactly.
+- **Lesson:** "the data is always valid in practice" and "the contract says so"
+  are different properties. Only the second survives someone else writing a
+  client.
+
+### REVIEW-010 - a function invented to justify an unused import
+
+- **Generated code:** `diagnosis.py` imported `timedelta` and `HealthStatus`
+  without using either, and then defined `_unused_timedelta_guard()` whose
+  docstring said it existed "so the timedelta import is justified by use".
+- **The problem:** that is backwards. The import was unnecessary, and adding
+  dead code to make it look necessary turns a trivial cleanup into a function
+  a future reader has to understand and decide about.
+- **Change:** both imports deleted along with the function.
+- **Lesson:** worth recording because the fault is in the reasoning rather
+  than the syntax. The code satisfied a self-imposed rule - no unused imports -
+  by adding something worse than what the rule forbade.

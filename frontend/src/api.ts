@@ -1,6 +1,7 @@
 /** Typed client for the APIWatch backend. */
 
 import type {
+  Diagnosis,
   Endpoint,
   EndpointAnalytics,
   EndpointCreate,
@@ -156,4 +157,32 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ status }),
     }),
+
+  /**
+   * The stored diagnosis for an incident, or null when there is none.
+   *
+   * A 404 is translated to null rather than thrown. "Not diagnosed yet" is
+   * the normal state of most incidents, not an error, and making every caller
+   * write a try block around it would be noise.
+   */
+  getDiagnosis: async (id: number): Promise<Diagnosis | null> => {
+    try {
+      return await request<Diagnosis>(`/incidents/${id}/diagnosis`)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) return null
+      throw err
+    }
+  },
+
+  /**
+   * Run the analysis and store the result.
+   *
+   * Deliberately not called on page load anywhere: it is a billed request, so
+   * it only ever runs because somebody pressed the button.
+   */
+  diagnoseIncident: (id: number, force = false) =>
+    request<Diagnosis>(
+      `/incidents/${id}/diagnose${force ? '?force=true' : ''}`,
+      { method: 'POST' },
+    ),
 }

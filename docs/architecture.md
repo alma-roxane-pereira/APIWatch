@@ -194,8 +194,94 @@ an ongoing incident has none; a value that grew on each request would depend
 on when it was read. The recovery time is floored at the incident start, since
 an incident cannot recover before it began.
 
+## AI incident diagnosis
+
+An incident records *that* an endpoint failed. Diagnosis asks a language model
+*why*, and returns a structured answer rather than prose so the result can be
+stored, filtered, and tested like any other record.
+
+Three constraints shape the design, in priority order.
+
+### The model never receives a credential
+
+`diagnosis.build_evidence` is an **allowlist**, and it is the only place that
+decision is made. It names every field it emits, so adding a column to
+`Endpoint` cannot silently widen what leaves the system. It never reads
+`endpoint.headers` or `endpoint.request_body`, which is where the credentials
+for the monitored API live, and the URL goes through the monitoring layer's
+`sanitize_url`, which strips userinfo and replaces the query string with a
+marker. Response bodies are not a concern because this system never stores
+them.
+
+This is enforced by tests rather than by intention. The test fixture plants a
+recognisable token in all four places a credential realistically appears - a
+header, the request body, the URL userinfo, and the URL query - and the tests
+search the payload, the rendered prompt, and every argument of the outbound
+call for it. One test pins the exact set of endpoint fields sent, so it fails
+whenever the payload gains a field; that failure is a prompt to make a
+decision, not a bug to silence. Four mutations - leaking the headers, leaking
+the body, sending the raw URL, and removing the sanitiser - each break between
+four and five of these tests.
+
+### It degrades honestly
+
+No credential, no network, a rate limit, a timeout, a refusal, and an
+unparseable answer are all ordinary outcomes. Each returns a
+`DiagnosisUnavailable` carrying a machine-readable `reason`, a sentence naming
+what to change, and `is_retryable` so the UI can distinguish "try again" from
+"go and configure something". The route reports it as a 503 and stores
+nothing.
+
+It does not fabricate a diagnosis and does not return a success containing
+nothing. A monitoring tool that answered "no problem found" because it could
+not reach its analysis provider would be actively misleading.
+
+### The answer is a reading, not a verdict
+
+The output schema requires a confidence level and a `needs_more_data` flag,
+and the prompt instructs the model to use them rather than guess. An incident
+with two timeouts does not contain enough information to identify a root
+cause, and saying so is the correct answer. The UI shows the confidence beside
+the conclusion, keeps the reasoning visible so the conclusion can be checked
+against it, and labels the panel as a model's suggestion.
+
+### Cost and caching
+
+Each diagnosis is a billed request, which makes reuse a correctness property
+rather than an optimisation.
+
+- `GET /api/incidents/{id}/diagnosis` returns what is stored and never calls
+  the provider, so opening a page costs nothing. A GET that spent money would
+  be a trap for any client that prefetches or retries.
+- `POST /api/incidents/{id}/diagnose` reuses an existing answer unless the
+  incident has changed since it was produced, and `?force=true` overrides that.
+- Staleness is defined by evidence, not by time: more failures, or a recovery
+  that happened after the diagnosis. An unchanged incident produces identical
+  evidence an hour later, so re-running would buy a differently worded version
+  of the same answer.
+- The model that answered is recorded as the provider reports it, not as
+  requested, so a server-side fallback to a different model is visible in the
+  record instead of being misattributed.
+
+### Prompt construction
+
+Evidence is rendered as readable lines and a table of checks rather than dumped
+as JSON: the same facts, but easier for a model to reason over and far easier
+for a person to read when working out why a diagnosis was wrong. Check times
+are offsets from the incident start rather than wall-clock timestamps, which
+shows ordering and spacing directly and keeps the prompt byte-identical across
+runs. A short baseline of checks from *before* the incident is included,
+because latency rising beforehand is what distinguishes a saturated service
+from one flatly rejecting requests, and without it that signal is invisible.
+
 ## Known gaps
 
+- Diagnosis quality is unmeasured. There is no eval set, so there is no
+  evidence about how often the model is right. Everything mechanical about the
+  feature is tested; the judgment it produces is not, and the UI is worded to
+  reflect that.
+- No spend cap. Reuse prevents accidental repeat charges, but a user who
+  presses re-analyse repeatedly is not rate limited.
 These are understood and outstanding, not overlooked.
 
 - **DNS rebinding is narrowed, not closed.** `url_policy.py` resolves a

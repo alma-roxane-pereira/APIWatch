@@ -11,6 +11,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { api } from './api'
 import { EndpointDetail } from './components/EndpointDetail'
 import { EndpointForm } from './components/EndpointForm'
+import { DiagnosisPanel } from './components/DiagnosisPanel'
 import { EndpointList } from './components/EndpointList'
 import { IncidentDetail } from './components/IncidentDetail'
 import { IncidentList } from './components/IncidentList'
@@ -18,6 +19,7 @@ import type { LogFilters } from './components/LogTable'
 import { LogTable } from './components/LogTable'
 import { Overview } from './components/Overview'
 import type {
+  Diagnosis,
   Endpoint,
   EndpointAnalytics,
   EndpointCreate,
@@ -48,6 +50,7 @@ export default function App() {
   const [incidentBusy, setIncidentBusy] = useState<ReadonlySet<number>>(
     new Set(),
   )
+  const [diagnosis, setDiagnosis] = useState<Diagnosis | null>(null)
 
   const [loading, setLoading] = useState(true)
   const [logsLoading, setLogsLoading] = useState(false)
@@ -104,7 +107,15 @@ export default function App() {
 
   const loadIncidentDetail = useCallback(async (id: number) => {
     try {
-      setIncidentDetail(await api.getIncident(id))
+      // Both are fetched together, and getDiagnosis is the read-only route:
+      // it returns whatever is stored and never runs a billed analysis, so
+      // expanding an incident costs nothing.
+      const [detail, stored] = await Promise.all([
+        api.getIncident(id),
+        api.getDiagnosis(id),
+      ])
+      setIncidentDetail(detail)
+      setDiagnosis(stored)
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Could not load the incident.',
@@ -119,6 +130,7 @@ export default function App() {
   useEffect(() => {
     if (selectedIncidentId === null) {
       setIncidentDetail(null)
+      setDiagnosis(null)
       return
     }
     void loadIncidentDetail(selectedIncidentId)
@@ -253,10 +265,17 @@ export default function App() {
         />
 
         {incidentDetail && (
-          <IncidentDetail
-            data={incidentDetail}
-            onClose={() => setSelectedIncidentId(null)}
-          />
+          <>
+            <IncidentDetail
+              data={incidentDetail}
+              onClose={() => setSelectedIncidentId(null)}
+            />
+            <DiagnosisPanel
+              incidentId={incidentDetail.id}
+              diagnosis={diagnosis}
+              onDiagnosed={setDiagnosis}
+            />
+          </>
         )}
 
         {loading ? (

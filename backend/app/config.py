@@ -47,6 +47,28 @@ class Settings(BaseSettings):
     # large reduction in noise.
     incident_failure_threshold: int = 3
 
+    # AI diagnosis. The provider credential is read from the environment by
+    # the provider SDK, not from here, so that this object never holds a
+    # secret and cannot leak one through a settings dump or a log line.
+    diagnosis_enabled: bool = True
+
+    diagnosis_model: str = "claude-opus-5-5"
+
+    # Thinking depth. A diagnosis reasons over a small evidence set, so the
+    # model default is appropriate; raising it spends more without giving the
+    # model more to work with.
+    diagnosis_effort: str = "medium"
+
+    # Generous enough that a schema-valid answer is never truncated mid-field,
+    # which would be reported as an invalid response and charged for anyway.
+    diagnosis_max_tokens: int = 8000
+
+    diagnosis_timeout_seconds: float = 60.0
+
+    # Checks sampled from an incident. A long outage can hold thousands, and
+    # the shape of the failure is visible in far fewer.
+    diagnosis_max_evidence_checks: int = 40
+
     # Set false to run the API without background monitoring, which the test
     # suite does so that no test depends on a live scheduler.
     scheduler_enabled: bool = True

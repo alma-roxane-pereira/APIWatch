@@ -247,6 +247,13 @@ class Incident(Base):
 
     endpoint: Mapped["Endpoint"] = relationship(back_populates="incidents")
 
+    diagnoses: Mapped[list["Diagnosis"]] = relationship(
+        back_populates="incident",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="Diagnosis.created_at.desc()",
+    )
+
     __table_args__ = (
         # Every incident query either lists one endpoint's incidents or finds
         # the unresolved ones.
@@ -273,4 +280,62 @@ class Incident(Base):
         return (
             f"<Incident id={self.id} endpoint_id={self.endpoint_id} "
             f"status={self.status!r} failures={self.failure_count}>"
+        )
+
+
+class Diagnosis(Base):
+    """A stored AI diagnosis of an incident.
+
+    Kept as its own table rather than as columns on Incident, because an
+    incident can be diagnosed more than once: once while it is ongoing and
+    again after it resolves, when the recovery itself is evidence. Keeping
+    every attempt makes it possible to see whether the second answer was
+    better, which is the only way to tell whether the feature is working.
+
+    The model and token counts are stored because this is the one feature that
+    costs money per use, and a feature that spends money should be able to say
+    what it spent and which model produced which answer.
+    """
+
+    __tablename__ = "diagnoses"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    incident_id: Mapped[int] = mapped_column(
+        ForeignKey("incidents.id", ondelete="CASCADE"), index=True
+    )
+
+    probable_cause: Mapped[str] = mapped_column(Text)
+    category: Mapped[str] = mapped_column(String(48))
+    confidence: Mapped[str] = mapped_column(String(16))
+    reasoning: Mapped[str] = mapped_column(Text)
+
+    recommended_actions: Mapped[list] = mapped_column(JSON, default=list)
+
+    needs_more_data: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    # Which model answered, as reported by the provider rather than as
+    # requested, so that a server-side fallback to a different model is
+    # visible in the record instead of being silently misattributed.
+    model: Mapped[str] = mapped_column(String(64))
+
+    input_tokens: Mapped[int | None] = mapped_column(Integer, default=None)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, default=None)
+
+    # The incident's failure count when this diagnosis was produced. Compared
+    # against the incident's current count to decide whether the stored answer
+    # still describes it, so that an unchanged incident is not re-diagnosed
+    # and re-charged for an identical result.
+    diagnosed_failure_count: Mapped[int] = mapped_column(Integer, default=0)
+
+    checks_sampled: Mapped[int] = mapped_column(Integer, default=0)
+
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
+
+    incident: Mapped["Incident"] = relationship(back_populates="diagnoses")
+
+    def __repr__(self) -> str:
+        return (
+            f"<Diagnosis id={self.id} incident_id={self.incident_id} "
+            f"category={self.category!r} confidence={self.confidence!r}>"
         )

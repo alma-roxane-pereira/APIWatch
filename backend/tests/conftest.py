@@ -18,6 +18,7 @@ settings.scheduler_enabled = False
 from app import url_policy  # noqa: E402
 from app.db import Base, get_db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.models import utcnow  # noqa: E402
 
 
 # An address in public space, used as the default for any hostname a test
@@ -65,6 +66,22 @@ class FakeResolver:
                 (family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", sockaddr)
             )
         return results
+
+
+# A single reference instant for tests that need to place events in time.
+#
+# Anchored to the real clock rather than frozen to a literal, and this matters.
+# A frozen constant is only safe when every code path under test compares the
+# fixture's own timestamps with each other. The moment one of them reads the
+# real clock - a manual status change, a query window ending at "now" - a
+# frozen value set in the future makes recovery precede failure and makes
+# seeded rows fall outside their own window. That produced BUG-009 and then
+# three more failures in the diagnosis tests, so the anchor lives here once
+# instead of being re-derived per file.
+#
+# Events are placed at negative offsets from this, so everything a test seeds
+# is in the past, which is where real monitoring data always is.
+REFERENCE_NOW = utcnow()
 
 
 @pytest.fixture(autouse=True)

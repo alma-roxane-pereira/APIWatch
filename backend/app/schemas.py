@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from .diagnosis import ConfidenceLevel, DiagnosisCategory
 
 HttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
 
@@ -270,3 +271,42 @@ class IncidentUpdate(BaseModel):
     """
 
     status: Literal["open", "investigating", "resolved"] | None = None
+
+
+class DiagnosisRead(BaseModel):
+    """A stored diagnosis as returned to a client."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    incident_id: int
+    probable_cause: str
+    # The same closed sets the model is constrained to, imported rather than
+    # restated, so the published API contract and the model's output contract
+    # cannot disagree.
+    category: DiagnosisCategory
+    confidence: ConfidenceLevel
+    reasoning: str
+    recommended_actions: list[str]
+    needs_more_data: bool
+    model: str
+    input_tokens: int | None
+    output_tokens: int | None
+    checks_sampled: int
+    created_at: datetime
+    # Whether the incident has changed since this was produced, so the UI can
+    # mark an answer as describing an earlier state of the outage.
+    is_stale: bool = False
+
+
+class DiagnosisUnavailableRead(BaseModel):
+    """Why a diagnosis could not be produced.
+
+    Returned with a 503 rather than dressed up as a successful empty result.
+    A monitoring tool that reports "no problem found" when it could not reach
+    its analysis provider would be actively misleading.
+    """
+
+    reason: str
+    detail: str
+    is_retryable: bool
