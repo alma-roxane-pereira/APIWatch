@@ -8,13 +8,14 @@
  */
 
 import { useCallback, useEffect, useState } from 'react'
-import { api } from './api'
+import { api, setUnauthenticatedHandler, storedToken } from './api'
 import { EndpointDetail } from './components/EndpointDetail'
 import { EndpointForm } from './components/EndpointForm'
 import { DiagnosisPanel } from './components/DiagnosisPanel'
 import { EndpointList } from './components/EndpointList'
 import { IncidentDetail } from './components/IncidentDetail'
 import { IncidentList } from './components/IncidentList'
+import { Login } from './components/Login'
 import type { LogFilters } from './components/LogTable'
 import { LogTable } from './components/LogTable'
 import { Overview } from './components/Overview'
@@ -33,6 +34,12 @@ import type {
 const EMPTY_FILTERS: LogFilters = { endpointId: '', result: '', errorType: '' }
 
 export default function App() {
+  // Seeded from storage so a reload does not bounce the operator back to the
+  // login form while a valid token is still held. If the token turns out to
+  // be expired, the first request fails with a 401 and the handler below
+  // clears it, which is one wasted request rather than a login every reload.
+  const [signedIn, setSignedIn] = useState(() => storedToken() !== null)
+
   const [endpoints, setEndpoints] = useState<Endpoint[]>([])
   const [overview, setOverview] = useState<OverviewData | null>(null)
   const [logs, setLogs] = useState<MonitoringResult[]>([])
@@ -124,8 +131,25 @@ export default function App() {
   }, [])
 
   useEffect(() => {
+    // Registered once. Any request that meets a rejected token clears the
+    // dashboard and returns to the login form, rather than leaving stale data
+    // on screen under a cascade of errors.
+    setUnauthenticatedHandler(() => {
+      setSignedIn(false)
+      setEndpoints([])
+      setOverview(null)
+      setLogs([])
+      setIncidents([])
+      setSelectedId(null)
+      setSelectedIncidentId(null)
+      setError(null)
+    })
+  }, [])
+
+  useEffect(() => {
+    if (!signedIn) return
     void load()
-  }, [load])
+  }, [load, signedIn])
 
   useEffect(() => {
     if (selectedIncidentId === null) {
@@ -137,8 +161,9 @@ export default function App() {
   }, [selectedIncidentId, loadIncidentDetail])
 
   useEffect(() => {
+    if (!signedIn) return
     void loadLogs(filters)
-  }, [filters, loadLogs])
+  }, [filters, loadLogs, signedIn])
 
   useEffect(() => {
     if (selectedId === null) {
@@ -236,6 +261,19 @@ export default function App() {
     }
   }
 
+  // The login screen replaces the dashboard rather than covering it, so
+  // monitoring data is never on screen behind a form asking who you are.
+  if (!signedIn) {
+    return (
+      <Login
+        onSignedIn={() => {
+          setSignedIn(true)
+          setLoading(true)
+        }}
+      />
+    )
+  }
+
   return (
     <div className="app">
       <header>
@@ -243,9 +281,20 @@ export default function App() {
           <h1>APIWatch</h1>
           <p className="muted">Monitor. Detect. Diagnose.</p>
         </div>
-        <button className="ghost" onClick={() => void refreshAll()}>
-          Refresh
-        </button>
+        <div className="header-actions">
+          <button className="ghost" onClick={() => void refreshAll()}>
+            Refresh
+          </button>
+          <button
+            className="ghost"
+            onClick={() => {
+              api.logout()
+              setSignedIn(false)
+            }}
+          >
+            Sign out
+          </button>
+        </div>
       </header>
 
       <main>

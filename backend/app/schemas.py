@@ -310,3 +310,17 @@ class DiagnosisUnavailableRead(BaseModel):
     reason: str
     detail: str
     is_retryable: bool
+
+
+class TokenRead(BaseModel):
+    """An issued access token.
+
+    expires_in_seconds is sent so a client can refresh before expiry instead
+    of discovering it through a failed request. The field names follow the
+    OAuth2 password flow, which is what the API documentation's login form and
+    standard HTTP clients expect.
+    """
+
+    access_token: str
+    token_type: str
+    expires_in_seconds: int

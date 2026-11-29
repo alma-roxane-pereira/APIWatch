@@ -330,3 +330,49 @@ def record_check(
 
     db.commit()
     return record
+
+
+def purge_old_results(db: Session, *, retention_days: int | None = None) -> int:
+    """Delete monitoring results older than the retention window.
+
+    Returns how many rows were removed.
+
+    Without this, checks accumulate forever: a single endpoint at a sixty
+    second interval produces roughly 43,000 rows a month, and the analytics
+    queries scan a window of that table on every dashboard load. A retention
+    policy is what keeps the cost of running this flat rather than growing.
+
+    Incidents are deliberately **not** purged. They are small, they are the
+    historical record a developer actually wants months later, and an incident
+    whose checks have aged out still carries its own summary: the title, the
+    dominant error type, the failure count and the duration are stored on the
+    incident itself precisely so that it survives this. The diagnosis detail
+    view says so when it finds no checks in an incident's window.
+
+    A retention_days of 0 disables purging, for an instance that wants to keep
+    everything and manage disk space itself.
+    """
+    if retention_days is None:
+        retention_days = settings.retention_days
+
+    if retention_days <= 0:
+        return 0
+
+    cutoff = utcnow() - timedelta(days=retention_days)
+
+    # Expressed as a bulk delete rather than loading the rows and deleting
+    # them through the session. Loading a month of history into memory to
+    # throw it away would be the slowest possible way to do this.
+    deleted = db.query(MonitoringResult).filter(
+        MonitoringResult.checked_at < cutoff
+    ).delete(synchronize_session=False)
+
+    db.commit()
+
+    if deleted:
+        logger.info(
+            "Purged %d monitoring results older than %d days.",
+            deleted,
+            retention_days,
+        )
+    return deleted

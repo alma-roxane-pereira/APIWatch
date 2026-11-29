@@ -34,6 +34,7 @@ Pygments==2.21.0
 pytest==9.2.0
 python-dotenv==1.2.4
 python-jose==3.5.0
+python-multipart==0.0.34
 PyYAML==6.0.4
 rsa==4.9.1
 six==1.17.0

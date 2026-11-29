@@ -15,10 +15,36 @@ from app.config import settings
 # that exercise them.
 settings.scheduler_enabled = False
 
+# Authentication is configured with real credentials and left ENABLED for the
+# whole suite, rather than switched off.
+#
+# This is a deliberate choice about what the tests are evidence for. Disabling
+# authentication would let every existing test keep passing while saying
+# nothing about whether the protection works or whether adding it broke
+# anything. With it enabled and the shared client authenticated, all of those
+# tests now exercise the authenticated path, and a separate anonymous_client
+# fixture asserts that the same routes refuse an unauthenticated caller.
+#
+# The password is hashed once here rather than hardcoded as a literal hash, so
+# the real hashing and verification code runs in the suite instead of being
+# bypassed by a fixture constant.
+TEST_USERNAME = "test-operator"
+TEST_PASSWORD = "correct horse battery"
+
+settings.auth_enabled = True
+settings.auth_username = TEST_USERNAME
+settings.jwt_secret = "test-signing-secret-long-enough-to-pass-validation"
+
+from app.security import hash_password as _hash_password  # noqa: E402
+
+settings.auth_password_hash = _hash_password(TEST_PASSWORD)
+
 from app import url_policy  # noqa: E402
 from app.db import Base, get_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import utcnow  # noqa: E402
+from app.routers.endpoints import check_limiter  # noqa: E402
+from app.routers.incidents import diagnose_limiter  # noqa: E402
 
 
 # An address in public space, used as the default for any hostname a test
@@ -138,13 +164,92 @@ def db_session(in_memory_engine):
         session.close()
 
 
+@pytest.fixture(autouse=True)
+def reset_rate_limits():
+    """Clear the rate limiters before every test.
+
+    The limiters hold their counters in module-level state, so without this
+    they leak between tests: once the suite had performed twenty manual
+    checks, every later test that triggered one got a 429 and failed for a
+    reason that had nothing to do with what it was testing. Those tests passed
+    in isolation and failed in the suite, which is the most misleading
+    combination there is.
+
+    Autouse rather than opt-in, because a test author cannot be expected to
+    know that an unrelated earlier test consumed a shared allowance.
+    """
+    check_limiter.reset()
+    diagnose_limiter.reset()
+    yield
+    check_limiter.reset()
+
+
+@pytest.fixture(scope="session")
+def auth_headers():
+    """One real login, reused for the whole session.
+
+    Obtained through the actual login route rather than by calling
+    create_access_token directly, so issuance is genuinely exercised.
+
+    Session-scoped for a measured reason. bcrypt is intentionally slow, and
+    logging in once per test took the suite from 8 seconds to 32 - a cost paid
+    roughly 150 times to re-verify the same password. A suite that slow gets
+    run less often, which costs more than it buys. Verification is still
+    covered: this fixture performs a real one, and tests/test_auth.py drives
+    the login route directly for the cases that matter.
+
+    No database override is needed because the login route does not touch the
+    database.
+    """
+    with TestClient(app) as test_client:
+        response = test_client.post(
+            "/api/auth/token",
+            data={"username": TEST_USERNAME, "password": TEST_PASSWORD},
+        )
+
+    assert response.status_code == 200, (
+        "The test session could not authenticate, so every route test would "
+        f"fail misleadingly. Response: {response.status_code} {response.text}"
+    )
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
 @pytest.fixture
-def client(in_memory_engine):
+def client(in_memory_engine, auth_headers):
     """A TestClient backed by a fresh in-memory database.
 
     The get_db dependency is overridden rather than the module-level engine
     reassigned, so tests never touch the development database file and each
     test starts from an empty schema.
+    """
+    TestingSession = sessionmaker(
+        bind=in_memory_engine, autoflush=False, expire_on_commit=False
+    )
+
+    def override_get_db():
+        db = TestingSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    with TestClient(app) as test_client:
+        # Every request this client makes carries a real token, verified by
+        # the real dependency, so all of the suite's route tests exercise the
+        # authenticated path rather than a bypass.
+        test_client.headers.update(auth_headers)
+        yield test_client
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def anonymous_client(in_memory_engine):
+    """A client with no credentials, for asserting that routes refuse one.
+
+    A separate fixture rather than a flag on the shared one, so that a test
+    about rejection cannot accidentally be written against an authenticated
+    client and pass for the wrong reason.
     """
     TestingSession = sessionmaker(
         bind=in_memory_engine, autoflush=False, expire_on_commit=False

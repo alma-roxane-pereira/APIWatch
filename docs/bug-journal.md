@@ -316,3 +316,105 @@ actually caused it, how it was fixed, and the test that prevents a regression.
 - **Lesson:** fixing an instance is not fixing a class. The first fix left no
   trace anywhere the next test file would be written, which is why the same
   bug arrived two days running.
+
+### BUG-013 - the config loader found .env only when launched from the right directory
+
+- **Found:** day 7, while verifying authentication against a live server.
+- **Symptom:** the server refused to start, reporting that `AUTH_PASSWORD_HASH`
+  and `JWT_SECRET` were unset. Both were set, in `.env`, at the project root.
+- **Cause:** `SettingsConfigDict(env_file=".env")` resolves the path against the
+  **current working directory**, not the package. Every earlier run had started
+  uvicorn from the repository root, so the file was found; this run started it
+  from `backend/`, where no `.env` exists. The configuration was therefore a
+  function of the launch directory.
+- **Why it is worth recording even though the symptom was loud:** the loud
+  failure was the fail-fast check doing its job. Without
+  `check_configuration()`, the same mistake would have started a server that
+  believed authentication was enabled, rejected every login, and reported
+  nothing wrong - or, if `AUTH_ENABLED=false` had been the value that went
+  missing, started one that was silently open. The bug was in the path
+  resolution; what turned it from an outage into a message was a decision made
+  a day earlier for unrelated reasons.
+- **Fix:** `PROJECT_ROOT = Path(__file__).resolve().parents[2]`, and
+  `env_file=(PROJECT_ROOT / ".env", ".env")`. The project root is now a
+  property of the source tree. A working-directory `.env` is still honoured and
+  listed second, so it takes precedence for a deployment that wants an
+  override.
+- **Lesson:** a relative path in configuration is an implicit dependency on how
+  the process was started, which is the one thing a config file cannot see.
+
+### BUG-014 - the database path had the same bug, and failed silently instead
+
+- **Found:** day 7, immediately after BUG-013, in the same verification run.
+- **Symptom:** the dashboard showed no endpoints. The API returned `200` with an
+  empty list, and the server log was clean.
+- **Cause:** `database_url` defaulted to `sqlite:///./apiwatch.db` - also
+  CWD-relative. Launching from `backend/` pointed SQLite at a path with no file,
+  so SQLite **created one**, `create_all` built the schema in it, and the
+  application started cleanly against an empty database. Two `apiwatch.db`
+  files then existed: the real one with 2 endpoints, 23 results and 2 incidents,
+  and a 45KB empty one.
+- **Why this is worse than BUG-013:** identical root cause, opposite failure
+  mode. The `.env` version failed closed and said so. This one failed open and
+  said nothing - no error, no warning, a valid-looking empty response. Had this
+  happened in a deployment rather than a test run, the conclusion available from
+  the outside would have been "the monitoring data is gone".
+- **Second fault found while fixing it:** `db.py` declared its own
+  `DATABASE_URL = "sqlite:///./apiwatch.db"` literal and never read
+  `settings.database_url` at all. The setting existed, was documented, was
+  mentioned in the architecture notes as the route to PostgreSQL, and did
+  nothing. Setting `DATABASE_URL` in the environment would have had no effect.
+- **Fix:** the default is now absolute, derived from `PROJECT_ROOT`; `db.py`
+  reads the setting; and `build_engine` applies `check_same_thread` only for
+  SQLite, so the PostgreSQL path is a real path rather than a comment saying to
+  remove an argument later. The empty database was deleted after confirming it
+  held no rows.
+- **Lesson:** the dangerous half of a pair of identical bugs is the one that
+  cannot fail loudly. SQLite creating a missing file is a convenience that
+  converts a configuration error into silent data loss, and nothing in the
+  application layer can distinguish a new database from a lost one.
+
+### BUG-015 - rate limiting broke fourteen tests that had nothing to do with it
+
+- **Found:** day 7, the first full suite run after adding the limiters.
+- **Symptom:** 14 failures across `test_checks_api.py` and
+  `test_analytics_api.py`. Each failing test **passed when run alone**.
+- **Cause:** the limiters are module-level singletons holding their counters in
+  memory. Once the suite had performed 20 manual checks in aggregate, every
+  later test that triggered one received a `429`. The limit was working
+  correctly; the tests were sharing a resource none of them knew about.
+- **Fix:** an autouse fixture in `conftest.py` resets both limiters around every
+  test. Autouse rather than opt-in, because the whole problem is that a test
+  author has no reason to suspect an unrelated earlier test consumed an
+  allowance.
+- **A second instance of the same class, caught while writing the tests for the
+  limiter itself:** those tests needed a lower ceiling, and assigning
+  `limiter.limit = 3` would have leaked the lower ceiling into every subsequent
+  test in the session. The autouse fixture resets counters, not configuration.
+  Replaced with a `tighten` fixture that goes through `monkeypatch`, so pytest
+  restores it.
+- **Lesson:** passes alone, fails in the suite is the signature of shared
+  mutable state, and it is the most misleading failure pattern there is -
+  because the obvious next step, running the failing test on its own, makes the
+  evidence disappear.
+
+### BUG-016 - a login per test made the suite four times slower
+
+- **Found:** day 7, immediately after enabling authentication suite-wide.
+- **Symptom:** runtime went from 8 seconds to 32. No test failed.
+- **Cause:** the shared `client` fixture logged in to obtain a token, and it is
+  function-scoped, so roughly 150 tests each performed a real bcrypt
+  verification of the same password. bcrypt is deliberately slow; that is its
+  purpose.
+- **Fix:** a session-scoped `auth_headers` fixture performs one real login and
+  every test reuses the token. Back to 8.9 seconds with authentication on every
+  request.
+- **Why not mock the hash instead:** because then nothing in the suite would
+  ever verify a password against a real bcrypt hash, and the cost of the check
+  is the check. The fixture still performs a real one, and
+  `tests/test_auth.py` drives the login route directly for the cases that
+  matter, including a timing assertion that would fail if the hash stopped
+  running.
+- **Lesson:** this is recorded as a bug rather than a tuning note because a slow
+  suite is a suite people stop running. The fix also had to not quietly delete
+  the coverage that caused the slowness, which is the tempting version.

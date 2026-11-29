@@ -63,11 +63,74 @@ async function errorMessage(response: Response): Promise<string> {
   return `Request failed with status ${response.status}`
 }
 
+/**
+ * Token storage.
+ *
+ * Held in localStorage, which is a tradeoff worth stating rather than
+ * assuming. It survives a page reload and a closed tab, which suits a
+ * twelve-hour token on an operator's own machine. It is also readable by any
+ * script running on this origin, so an XSS flaw here would expose it; an
+ * httpOnly cookie would not, at the cost of needing CSRF protection on every
+ * mutating request.
+ *
+ * For a single-operator tool served from one origin, this is the simpler
+ * choice and the exposure is understood. It would be the wrong choice for a
+ * multi-tenant deployment.
+ *
+ * Every access is wrapped, because storage throws rather than returning null
+ * in a private window or with site data blocked.
+ */
+const TOKEN_KEY = 'apiwatch.token'
+
+export function storedToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY)
+  } catch {
+    return null
+  }
+}
+
+function storeToken(token: string | null): void {
+  try {
+    if (token === null) localStorage.removeItem(TOKEN_KEY)
+    else localStorage.setItem(TOKEN_KEY, token)
+  } catch {
+    // An instance running without usable storage still works for the life of
+    // the page; the token simply is not remembered across reloads.
+  }
+}
+
+/**
+ * Called when the server rejects the stored token.
+ *
+ * A callback rather than a direct import of React state, so this module stays
+ * the only one that knows the backend exists and does not also need to know
+ * how the UI is structured.
+ */
+let onUnauthenticated: (() => void) | null = null
+
+export function setUnauthenticatedHandler(handler: () => void): void {
+  onUnauthenticated = handler
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = storedToken()
+
   const response = await fetch(`${BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
     ...init,
   })
+
+  if (response.status === 401) {
+    // An expired or invalid token must not leave the app showing a broken
+    // dashboard. It is discarded and the UI is told to ask for a login.
+    storeToken(null)
+    onUnauthenticated?.()
+    throw new ApiError('Your session has expired. Please sign in again.', 401)
+  }
 
   if (!response.ok) {
     throw new ApiError(await errorMessage(response), response.status)
@@ -173,6 +236,37 @@ export const api = {
       throw err
     }
   },
+
+  /**
+   * Exchange credentials for a token and remember it.
+   *
+   * Sends form encoding rather than JSON, because that is what the OAuth2
+   * password flow specifies and what the backend's login route accepts.
+   */
+  login: async (username: string, password: string): Promise<void> => {
+    const body = new URLSearchParams({ username, password })
+
+    const response = await fetch(`${BASE}/auth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+    })
+
+    if (!response.ok) {
+      throw new ApiError(
+        response.status === 401
+          ? 'Incorrect username or password.'
+          : await errorMessage(response),
+        response.status,
+      )
+    }
+
+    const { access_token } = (await response.json()) as { access_token: string }
+    storeToken(access_token)
+  },
+
+  /** Forget the token. There is no server-side session to end. */
+  logout: (): void => storeToken(null),
 
   /**
    * Run the analysis and store the result.

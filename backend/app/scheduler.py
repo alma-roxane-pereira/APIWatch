@@ -42,6 +42,7 @@ from .monitoring import (
 logger = logging.getLogger(__name__)
 
 JOB_ID = "monitor_due_endpoints"
+PURGE_JOB_ID = "purge_old_results"
 
 
 def _due_endpoint_ids(now: datetime) -> list[int]:
@@ -165,6 +166,32 @@ async def _tick() -> None:
         logger.exception("Monitoring pass failed")
 
 
+
+async def _purge_tick() -> None:
+    """Apply the retention policy.
+
+    Runs on its own schedule rather than inside the monitoring pass, so a slow
+    delete over a large table cannot delay a health check. The database work
+    goes to a thread for the same reason the checks' does: the session is
+    synchronous and would otherwise block the event loop the checks run on.
+    """
+    try:
+        await asyncio.to_thread(_purge_in_session)
+    except Exception:
+        # A failed purge must never stop the scheduler. Monitoring is the
+        # job; retention is housekeeping, and the next run will retry.
+        logger.exception("The retention purge failed; monitoring continues.")
+
+
+def _purge_in_session() -> int:
+    """Open a short-lived session and purge within it."""
+    db = SessionLocal()
+    try:
+        return purge_old_results(db)
+    finally:
+        db.close()
+
+
 def create_scheduler() -> AsyncIOScheduler:
     """Build the scheduler without starting it."""
     scheduler = AsyncIOScheduler(timezone="UTC")
@@ -183,5 +210,18 @@ def create_scheduler() -> AsyncIOScheduler:
         # Tolerance for a pass that starts late under load.
         misfire_grace_time=settings.scheduler_tick_seconds,
     )
+
+    if settings.retention_days > 0:
+        scheduler.add_job(
+            _purge_tick,
+            trigger="interval",
+            # Hourly rather than on every tick: the cutoff moves by seconds,
+            # so purging more often would scan the table repeatedly to delete
+            # almost nothing.
+            hours=1,
+            id=PURGE_JOB_ID,
+            max_instances=1,
+            coalesce=True,
+        )
 
     return scheduler

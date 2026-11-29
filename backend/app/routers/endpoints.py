@@ -16,7 +16,25 @@ from ..schemas import (
 )
 from ..url_policy import DestinationNotAllowed, validate_destination
 
-router = APIRouter(prefix="/api/endpoints", tags=["endpoints"])
+from ..config import settings
+from ..rate_limit import FixedWindowLimiter, enforce
+from ..security import CurrentUser, require_user
+
+# A manual check makes an outbound HTTP request, so it is limited to stop
+# APIWatch being used to direct traffic at a third party.
+check_limiter = FixedWindowLimiter(
+    limit=settings.check_limit_per_minute,
+    window_seconds=60,
+    name="manual checks",
+)
+
+router = APIRouter(
+    prefix="/api/endpoints", tags=["endpoints"],
+    # Attached to the router, not to individual routes: every route
+    # here requires authentication, and listing it once means a route
+    # added later cannot accidentally be left open.
+    dependencies=[Depends(require_user)],
+)
 
 
 def _ensure_destination_allowed(url: str) -> None:
@@ -127,6 +145,7 @@ def delete_endpoint(endpoint_id: int, db: Session = Depends(get_db)):
 )
 async def trigger_check(
     endpoint_id: int,
+    user: CurrentUser,
     db: Session = Depends(get_db),
     client: httpx.AsyncClient = Depends(get_http_client),
 ):
@@ -141,6 +160,11 @@ async def trigger_check(
     address on demand, so it needs rate limiting before deployment. That is
     recorded as outstanding work rather than left unsaid.
     """
+    # Keyed by user, so one caller cannot consume another's allowance.
+    # On a single-account instance that is the same as a global limit,
+    # but the key stays meaningful if accounts are ever added.
+    enforce(check_limiter, f"check:{user}")
+
     endpoint = _get_or_404(db, endpoint_id)
     outcome = await perform_check(client, endpoint)
     return record_check(db, endpoint, outcome)

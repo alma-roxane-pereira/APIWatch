@@ -1,55 +1,191 @@
 # APIWatch
 
-An API monitoring, performance analysis and incident diagnosis platform.
+Monitors HTTP endpoints, groups their failures into incidents, and explains
+those incidents in plain language.
 
-Register API endpoints, run automated health checks on a schedule, track uptime
-and response times, detect incidents, and generate structured diagnostic reports.
+Built in seven days as a portfolio project. The working software is the point,
+but so are two documents that usually never get written down:
+[a bug journal](docs/bug-journal.md) recording every defect found during the
+build and what caused it, and [a code review log](docs/code-review-log.md)
+recording what review caught and what it missed.
 
-**Monitor. Detect. Diagnose.**
+---
 
-## Status
+## What it does
 
-In development.
+**Monitoring.** Register an endpoint with an interval and a timeout. A
+background scheduler checks it, records the status code and response time, and
+classifies the outcome as operational, degraded or failed. Timeouts, DNS
+failures and connection refusals are recorded as results rather than raised as
+errors, because an endpoint being down is the thing being measured, not an
+exception.
 
-## Stack
+**Analytics.** Uptime percentage, p50/p95/p99 response times, error breakdown
+by type, and a response-time trend. Computed in SQL over a requested window
+rather than in Python over everything.
 
-| Layer | Technology |
-|---|---|
-| Frontend | React, TypeScript, Vite |
-| Backend | Python, FastAPI |
-| ORM | SQLAlchemy |
-| Database | SQLite (PostgreSQL planned) |
-| Scheduler | APScheduler |
-| HTTP client | HTTPX |
-| Testing | Pytest |
+**Incidents.** Three consecutive failures open an incident. Further failures
+extend it; a success resolves it. An incident has a lifecycle (open,
+investigating, resolved), a duration, and a dominant error type. It carries its
+own summary so it stays meaningful after the underlying checks have aged out.
 
-## Project layout
+**Diagnosis.** An incident can be sent to a language model, which returns a
+probable cause, a category, a confidence level, its reasoning, and recommended
+actions. The payload it receives is built from an allowlist: URLs are
+sanitised, query strings redacted, error details truncated, and timestamps sent
+as offsets rather than wall-clock times. Request headers and bodies are never
+included, because those are where credentials live.
+
+**Hardening.** A single operator account with a bcrypt-hashed password and
+signed tokens. An SSRF guard that refuses private and link-local destinations.
+Rate limits on the two routes that cost something to call. A retention policy
+so check history does not grow without bound.
+
+---
+
+## Running it
+
+Requires Python 3.12+ and Node 20+.
+
+```bash
+# Backend
+cd backend
+python -m venv ../.venv
+../.venv/Scripts/activate          # Windows; use source ../.venv/bin/activate elsewhere
+pip install -r requirements.txt
+
+# Configure. Copy the template and generate credentials:
+cp ../.env.example ../.env
+python -m app.hash_password        # prints the four auth lines to paste into .env
+
+uvicorn app.main:app --reload
+```
+
+```bash
+# Frontend, in a second terminal
+cd frontend
+npm install
+npm run dev
+```
+
+The API is at `http://localhost:8000`, its interactive docs at
+`http://localhost:8000/docs`, and the dashboard at `http://localhost:5173`.
+
+APIWatch **refuses to start** with authentication enabled and no password hash
+or signing secret, and tells you which command generates the missing one. That
+is deliberate: the alternatives are generating a secret at import time, which
+silently invalidates every token on restart, or falling back to a default,
+which means anyone who has read this source can mint a valid token. To run
+without authentication on a machine only you can reach, set
+`AUTH_ENABLED=false` — it logs a warning every start.
+
+---
+
+## Testing
+
+```bash
+cd backend && pytest
+```
+
+394 tests, about 14 seconds. They run against an in-memory SQLite database and
+a mock HTTP transport, so no network access and no real waiting.
+
+Every test runs through real authentication: the shared client holds a token
+issued by a real login against a real bcrypt hash. One login is reused for the
+whole session, because logging in per test took the suite from 8 seconds to 32
+to re-verify the same password 150 times.
+
+Where the tests are weak, [the QA report](docs/qa-report.md) says so rather
+than implying coverage is uniform.
+
+---
+
+## Layout
 
 ```
 backend/
   app/
-    main.py       FastAPI application and router wiring
-    config.py     Settings loaded from the environment
-    db.py         Engine, session factory, declarative base
-    models.py     SQLAlchemy table definitions
-    schemas.py    Pydantic request and response models
-    routers/      HTTP route handlers
-  tests/          Pytest suite
-frontend/         React dashboard
+    main.py          Application setup, lifespan, router registration
+    config.py        Every setting, with its reasoning
+    db.py            Engine, session factory, SQLite foreign-key enforcement
+    models.py        Endpoint, MonitoringResult, Incident, Diagnosis
+    schemas.py       Request and response contracts
+    monitoring.py    Performing a check, recording it, retention
+    scheduler.py     The background loop
+    incidents.py     Incident lifecycle
+    diagnosis.py     Evidence building and the provider call
+    analytics.py     Uptime, percentiles, trends
+    url_policy.py    The SSRF guard
+    security.py      Password hashing, tokens, the auth dependency
+    rate_limit.py    Limits on the two expensive routes
+    routers/         HTTP layer only
+  tests/             394 tests
+frontend/src/
+  App.tsx            Composition and data loading
+  api.ts             The only module that knows the backend exists
+  components/        Dashboard, incident list and detail, diagnosis, login
+docs/
+  architecture.md    How it fits together, and what is missing
+  bug-journal.md     16 defects, each with its root cause
+  code-review-log.md 14 review findings, including the ones I caused
+  qa-report.md       Test strategy, what is verified, what is not
 ```
 
-## Setup
+---
 
-```bash
-python -m venv .venv
-.venv/Scripts/activate
-pip install -r backend/requirements.txt
-uvicorn app.main:app --reload --app-dir backend
-```
+## Decisions worth explaining
 
-## Documentation
+**SQLite, not PostgreSQL.** One writer, a known deployment, and no setup step
+for whoever clones this. `DATABASE_URL` points at PostgreSQL when that stops
+being true, and the engine applies only the options its backend accepts.
 
-- [Architecture](docs/architecture.md)
-- [Bug journal](docs/bug-journal.md)
-- [Code review log](docs/code-review-log.md)
-- [QA report](docs/qa-report.md)
+**Foreign keys are enforced explicitly.** SQLite ships with them off, and the
+setting is per connection, not per database. Deleting an endpoint left its
+entire history behind as orphaned rows — 63 of them — while a test named for
+exactly that behaviour passed, because the test fixture set the pragma and the
+application never did. This is BUG-007 in the
+[bug journal](docs/bug-journal.md), and it is the single most useful thing I
+learned this week.
+
+**The incident threshold is 3.** One failure opens an incident for every
+transient blip; five means a four-minute outage at a one-minute interval goes
+unrecorded. Three is a judgment call, it is configurable, and
+[the architecture notes](docs/architecture.md) say so rather than presenting it
+as derived.
+
+**Diagnosis degrades honestly.** Nine distinct unavailability reasons — no
+credential, rate limited, timed out, invalid response, and so on — each
+returned as a value with a retryable flag, not raised as an exception. A
+monitoring tool that breaks when its optional AI feature breaks is worse than
+one without the feature.
+
+**Authentication is attached to routers, not routes.** A per-route decorator is
+one line away from being forgotten on the next route someone adds, and a
+forgotten authentication check looks exactly like a working one until somebody
+goes looking. A test reconciles the list of protected routes against the
+application's own route table, so a new router registered without the
+dependency fails the suite.
+
+**The rate limiter is in-process, and says so.** Counters live in memory, so
+behind several workers each would enforce its own allowance. For a
+single-process deployment that is sufficient; the module docstring states the
+limitation, because a limiter that looks authoritative and is not is worse than
+an obviously simple one.
+
+---
+
+## Known gaps
+
+Listed here rather than discovered later. The fuller list is in
+[architecture.md](docs/architecture.md).
+
+- **Diagnosis quality is unmeasured.** The plumbing is tested thoroughly; the
+  usefulness of the answers is not, and would need a labelled set of real
+  incidents.
+- **No spend cap.** The rate limit bounds calls per hour, not dollars per month.
+- **One account.** Deliberate, but it means no audit trail of who did what.
+- **The rate limiter and the scheduler both assume one process.**
+- **The PostgreSQL path is written but unexercised** — no driver is installed in
+  the development environment, so only the SQLite branch is verified.
+- **No browser-level UI tests.** The frontend is type-checked and verified
+  against live API payloads, but nothing clicks through it automatically.

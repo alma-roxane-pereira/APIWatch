@@ -280,8 +280,11 @@ from one flatly rejecting requests, and without it that signal is invisible.
   evidence about how often the model is right. Everything mechanical about the
   feature is tested; the judgment it produces is not, and the UI is worded to
   reflect that.
-- No spend cap. Reuse prevents accidental repeat charges, but a user who
-  presses re-analyse repeatedly is not rate limited.
+- No spend cap. `POST /{id}/diagnose` is now limited to 20 calls an hour and
+  reuses an unchanged answer, so repeated presses cost nothing and a loop is
+  bounded. Neither of those bounds **money**: nothing tracks cumulative spend
+  or stops at a monthly figure. The per-call token counts are recorded on each
+  diagnosis, so the data to build that exists.
 These are understood and outstanding, not overlooked.
 
 - **DNS rebinding is narrowed, not closed.** `url_policy.py` resolves a
@@ -291,11 +294,12 @@ These are understood and outstanding, not overlooked.
   changes between validation and connection remains a gap. Closing it requires
   connecting to the validated address rather than to the name, which means a
   custom transport.
-- **No authentication.** Every endpoint is readable and writable by anyone who
-  can reach the API. Ownership checks have a single seam prepared for them in
-  `_get_or_404`.
-- **No rate limiting on the manual check endpoint,** which causes the server to
-  send a request to a user-supplied address on demand.
+- **One account, no audit trail.** Authentication was added on day 7: a single
+  operator account, bcrypt-hashed password, signed tokens, and the dependency
+  attached to whole routers so a new route cannot miss it. What it does not
+  give is any record of *who* did something, because there is only ever one
+  answer. Multi-user would need ownership checks, for which `_get_or_404` is
+  the prepared seam.
 - **`create_all` instead of migrations.** It creates missing tables but never
   alters existing ones, so a schema change requires deleting the development
   database. Alembic replaces it before there is data worth keeping.
@@ -303,3 +307,22 @@ These are understood and outstanding, not overlooked.
   `max_instances=1` within one process. Running two instances would require
   claiming rows in the database instead.
 - **No retention policy.** Monitoring results accumulate without bound.
+
+### Added on day 7
+
+- **Two single-process assumptions.** The rate limiter holds its counters in
+  memory and the scheduler prevents overlap within one process. A second worker
+  would double the effective rate limit and run every check twice. Both modules
+  state this; neither detects it.
+- **The PostgreSQL path is written but unexercised.** `build_engine` branches on
+  the URL scheme and applies the right options for each, but no driver is
+  installed here, so only the SQLite branch has ever run.
+- **Retention has only been tested on small tables.** Correctness is covered.
+  Whether deleting a month of rows from SQLite blocks long enough to delay a
+  health check is unmeasured; the job runs hourly and in a worker thread to
+  limit the damage if it does.
+- **No automated frontend tests.** 2,400 lines of TypeScript, type-checked and
+  verified by hand against live payloads, with no test that asserts a component
+  renders the right thing. REVIEW-007 - a CSS variable that did not exist,
+  accepted silently by both `tsc` and `vite build` - is what this gap looks
+  like in practice.

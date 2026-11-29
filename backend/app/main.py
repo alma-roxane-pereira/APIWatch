@@ -8,7 +8,8 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
 from .db import Base, engine
-from .routers import analytics, endpoints, incidents
+from .routers import analytics, auth, endpoints, incidents
+from .security import check_configuration
 from .scheduler import create_scheduler
 
 logging.basicConfig(
@@ -30,6 +31,10 @@ async def lifespan(app: FastAPI):
     why checks are concurrent coroutines and database work is handed to
     threads.
     """
+    # Before anything else: an instance that cannot authenticate must
+    # not come up and start serving requests.
+    check_configuration()
+
     Base.metadata.create_all(bind=engine)
 
     scheduler = None
@@ -69,6 +74,7 @@ app.add_middleware(
 )
 
 app.include_router(endpoints.router)
+app.include_router(auth.router)
 app.include_router(analytics.router)
 app.include_router(incidents.router)
 

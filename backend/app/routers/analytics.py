@@ -16,7 +16,15 @@ from ..schemas import (
     TrendPointRead,
 )
 
-router = APIRouter(prefix="/api", tags=["analytics"])
+from ..security import require_user
+
+router = APIRouter(
+    prefix="/api", tags=["analytics"],
+    # Attached to the router, not to individual routes: every route
+    # here requires authentication, and listing it once means a route
+    # added later cannot accidentally be left open.
+    dependencies=[Depends(require_user)],
+)
 
 # Windows are bounded because every figure is computed over one. An unbounded
 # window would scan the whole results table, which is the fastest-growing one.

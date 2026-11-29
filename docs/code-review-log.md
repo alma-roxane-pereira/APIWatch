@@ -159,3 +159,87 @@ accepted into the project, with the reasoning behind each decision.
 - **Lesson:** worth recording because the fault is in the reasoning rather
   than the syntax. The code satisfied a self-imposed rule - no unused imports -
   by adding something worse than what the rule forbade.
+
+### REVIEW-011 - the protected-route list could silently fall behind the application
+
+- **Context:** authentication is attached to routers via
+  `dependencies=[Depends(require_user)]` rather than per route, so a new route
+  on an existing router is protected automatically.
+- **Finding:** the test asserting that protected routes reject anonymous callers
+  worked from a hand-written list of 15 routes. That list proves those 15 are
+  protected. It proves nothing about route 16, and nothing at all about a new
+  **router** registered in `main.py` without the dependency - which is the
+  failure that actually matters, because it would leave a whole area of the API
+  open while every existing test kept passing.
+- **Change:** added a test that reads `app.openapi()["paths"]`, subtracts the
+  documented protected routes and a small explicit `open_by_design` set
+  (`/api/health`, `/api/auth/token`), and fails if anything remains. Adding a
+  route now forces a deliberate decision about which set it belongs to.
+- **Caught by this immediately:** the first version compared concrete request
+  URLs (`/api/endpoints/1`) against OpenAPI templates
+  (`/api/endpoints/{endpoint_id}`) and reported all ten parameterised routes as
+  unaccounted for. Each entry now carries both forms, since the test needs the
+  URL to make a request and the template to reconcile.
+- **Lesson:** a hand-maintained inventory in a test is only as good as the
+  discipline of whoever edits it next. Reconciling it against the framework's
+  own route table converts that discipline into a failing test.
+
+### REVIEW-012 - a comment promising a future fix, where a conditional belonged
+
+- **Context:** `db.py` passed `connect_args={"check_same_thread": False}`
+  unconditionally, with a comment reading "This argument is specific to SQLite
+  and must be removed when moving to PostgreSQL."
+- **Finding:** the comment is an instruction to a person who may not read it, to
+  perform a step whose omission produces a `TypeError` at engine construction.
+  Everything needed to make the decision - the URL scheme - is available at the
+  point of the call. A comment was standing in for a two-line branch.
+- **Change:** `build_engine(url)` applies SQLite options for SQLite URLs and
+  `pool_pre_ping=True` otherwise. The SQLite-specific reasoning stayed in the
+  docstring, now describing why the branch exists rather than what somebody
+  should do later.
+- **Honest limitation:** the PostgreSQL branch is unexercised - no driver is
+  installed - and that is recorded in the README and the QA report rather than
+  implied to work.
+- **Lesson:** a comment that says "remember to change this" is a reminder with
+  no delivery mechanism. If the condition is computable, the code should
+  compute it.
+
+### REVIEW-013 - published QA figures had drifted from the code
+
+- **Context:** the QA report tabulates ten deliberate mutations and how many
+  tests each breaks, as evidence that the tests are not vacuous.
+- **Finding:** before publishing, every row was re-run against the final code.
+  Three counts were wrong: two had been transposed between the
+  `endpoint.headers` and `sanitize_url` mutations, and the incident-threshold
+  mutation was recorded as breaking 7 tests when it breaks 5. The numbers had
+  been correct when first measured, days and several refactors earlier.
+- **Change:** all three corrected, and a line added to the report stating that
+  the table was re-verified, so a reader knows the figures are current rather
+  than historical.
+- **Why this matters more than its size:** the entire purpose of that table is
+  to be evidence. A table of unverified numbers claiming the tests are rigorous
+  is the same failure as BUG-010 - an instrument arguing that everything is
+  fine. Of all the content in this project, mutation counts are the easiest to
+  state without checking and the least likely to be challenged.
+- **Lesson:** a document that makes quantitative claims about the code needs
+  re-running, not re-reading, before it ships.
+
+### REVIEW-014 - a regex matched a single-line decorator the code did not have
+
+- **Context:** a script applying the rate limiter to the manual-check route
+  located it with a regex expecting `@router.post("/{endpoint_id}/check"` on one
+  line.
+- **Finding:** the decorator spans four lines, so the pattern did not match. The
+  script stopped with "check route not found" and changed nothing.
+- **Change:** replaced the regex with exact multi-line string matching, as used
+  everywhere else in this project's patch scripts.
+- **Why it is logged as a finding rather than a passing annoyance:** the same
+  class of error on day 7 earlier - "insert after the last line starting with
+  `from ..`" - matched the opening line of a multi-line import and produced a
+  `SyntaxError` in two routers. That one failed loudly. A regex that silently
+  matches the *wrong* region is the version that edits working code, and the
+  only thing separating these two outcomes was which way the pattern happened
+  to be wrong.
+- **Lesson:** patch scripts should assert on exact text and fail when it is
+  absent. Pattern matching over source structure trades a small amount of
+  typing for a failure mode that is hard to notice.

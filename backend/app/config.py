@@ -4,15 +4,46 @@ Values are read from environment variables or a .env file, never hardcoded, so
 that secrets stay out of source control.
 """
 
+from pathlib import Path
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# The project root, derived from this file's location rather than from the
+# current working directory.
+#
+# A bare env_file=".env" is resolved against the directory the process was
+# started in, so `uvicorn` launched from the repository root found the file and
+# the same command launched from `backend/` did not. The configuration then
+# differed by launch directory: in the better case startup failed with a
+# complaint about missing credentials, and in the worse case a setting the
+# operator believed they had applied was silently the default.
+#
+# Anchoring to __file__ makes the file location a property of the project. A
+# .env in the working directory is still honoured, and listed second so it
+# takes precedence, which keeps per-deployment overrides possible.
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=(PROJECT_ROOT / ".env", ".env"),
+        extra="ignore",
+    )
 
     app_name: str = "APIWatch"
 
-    database_url: str = "sqlite:///./apiwatch.db"
+    # Anchored to the project root for the same reason as the .env path, and
+    # with a sharper consequence. A CWD-relative SQLite path does not fail
+    # when the working directory changes: SQLite creates a new empty file and
+    # `create_all` populates it, so the application starts cleanly, reports no
+    # error, and shows an empty dashboard. Launching from `backend/` instead of
+    # the repository root produced exactly that - a second database, and data
+    # that appeared to have vanished.
+    #
+    # An absolute default removes the ambiguity. DATABASE_URL in the
+    # environment still overrides it, which is how a deployment points at
+    # PostgreSQL.
+    database_url: str = f"sqlite:///{PROJECT_ROOT / 'apiwatch.db'}"
 
     # Origins allowed to call the API from a browser. The dashboard runs on the
     # Vite development server during development.
@@ -46,6 +77,51 @@ class Settings(BaseSettings):
     # alert people silence. Three trades a little detection latency for a
     # large reduction in noise.
     incident_failure_threshold: int = 3
+
+    # --- Rate limits ------------------------------------------------------
+    #
+    # Only the two expensive routes are limited. Counters are per process, so
+    # behind several workers each enforces its own allowance; see
+    # app/rate_limit.py.
+
+    # Manual checks make an outbound request, so an unbounded caller could
+    # direct traffic at a third party.
+    check_limit_per_minute: int = 20
+
+    # Diagnosis spends money. Reuse already prevents accidental repeat
+    # charges, but ?force=true bypasses it deliberately.
+    diagnose_limit_per_hour: int = 20
+
+    # --- Data retention ---------------------------------------------------
+    #
+    # Checks accumulate forever otherwise: one endpoint at a 60 second
+    # interval produces about 43,000 rows a month. Set to 0 to keep
+    # everything.
+    retention_days: int = 90
+
+    # --- Authentication ---------------------------------------------------
+    #
+    # APIWatch has one operator account. Set false only on a machine nobody
+    # else can reach: an open instance lets anyone read which services are
+    # being watched, see the error details those services returned, and spend
+    # money on diagnosis calls.
+    auth_enabled: bool = True
+
+    auth_username: str = "admin"
+
+    # A bcrypt hash, not a password. Generate it with:
+    #     python -m app.hash_password
+    auth_password_hash: str = ""
+
+    # Signs the access tokens. Startup fails if this is empty or shorter than
+    # 32 characters while authentication is enabled, rather than falling back
+    # to a value present in this source file.
+    jwt_secret: str = ""
+
+    # Twelve hours: long enough to avoid logging in repeatedly during a
+    # working day, short enough that a token copied from a browser does not
+    # stay useful indefinitely.
+    access_token_expire_minutes: int = 12 * 60
 
     # AI diagnosis. The provider credential is read from the environment by
     # the provider SDK, not from here, so that this object never holds a

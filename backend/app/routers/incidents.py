@@ -16,7 +16,25 @@ from ..schemas import (
     MonitoringResultRead,
 )
 
-router = APIRouter(prefix="/api/incidents", tags=["incidents"])
+from ..config import settings
+from ..rate_limit import FixedWindowLimiter, enforce
+from ..security import CurrentUser, require_user
+
+# Diagnosis is the one route that spends money, so it carries an explicit
+# ceiling in addition to the reuse of unchanged answers.
+diagnose_limiter = FixedWindowLimiter(
+    limit=settings.diagnose_limit_per_hour,
+    window_seconds=3600,
+    name="diagnoses",
+)
+
+router = APIRouter(
+    prefix="/api/incidents", tags=["incidents"],
+    # Attached to the router, not to individual routes: every route
+    # here requires authentication, and listing it once means a route
+    # added later cannot accidentally be left open.
+    dependencies=[Depends(require_user)],
+)
 
 
 def _get_or_404(db: Session, incident_id: int) -> Incident:
@@ -226,6 +244,7 @@ def get_diagnosis(incident_id: int, db: Session = Depends(get_db)):
 @router.post("/{incident_id}/diagnose", response_model=DiagnosisRead)
 def diagnose_incident(
     incident_id: int,
+    user: CurrentUser,
     db: Session = Depends(get_db),
     force: bool = Query(
         default=False,
@@ -247,6 +266,14 @@ def diagnose_incident(
     not return a success containing nothing.
     """
     incident = _get_or_404(db, incident_id)
+
+    # Enforced after the 404, so allowance cannot be spent by guessing ids,
+    # and before the provider call, which is the expensive part.
+    #
+    # Reuse of an unchanged answer is checked after this, so a cached hit also
+    # consumes allowance. That is deliberate: the limit bounds how often this
+    # route can be hammered at all, not only how often it reaches a provider.
+    enforce(diagnose_limiter, f"diagnose:{user}")
 
     existing = _latest_diagnosis(db, incident_id)
     if existing is not None and not force:

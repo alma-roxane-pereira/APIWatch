@@ -890,3 +890,46 @@ button.primary:disabled {
   opacity: 0.6;
   cursor: default;
 }
+
+/* ---------------------------------------------------------------------------
+   Sign-in
+   --------------------------------------------------------------------------- */
+
+.login-shell {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+}
+
+.login-card {
+  width: 100%;
+  max-width: 22rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.login-card h1 {
+  margin: 0;
+}
+
+.login-card p {
+  margin: 0 0 0.75rem;
+}
+
+.login-card label {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 0.4rem;
+}
+
+.login-card button {
+  margin-top: 1rem;
+  padding: 0.5rem;
+}
+
+.header-actions {
+  display: flex;
+  gap: 0.5rem;
+}

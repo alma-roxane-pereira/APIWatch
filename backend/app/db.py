@@ -12,12 +12,14 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.types import TypeDecorator
 
-DATABASE_URL = "sqlite:///./apiwatch.db"
+from .config import settings
 
-# check_same_thread=False is required because the monitoring scheduler runs on a
-# different thread from the request handlers, and SQLite's driver otherwise
-# refuses to reuse a connection across threads. This argument is specific to
-# SQLite and must be removed when moving to PostgreSQL.
+# Read from settings rather than declared here.
+#
+# This module previously held its own literal, which meant DATABASE_URL in the
+# environment was silently ignored: the setting existed, was documented, and
+# did nothing. The documented route to PostgreSQL would not have worked.
+DATABASE_URL = settings.database_url
 def configure_sqlite(target: Engine) -> Engine:
     """Enable foreign key enforcement on every connection of an engine.
 
@@ -66,12 +68,27 @@ def foreign_keys_enforced(connection: Connection) -> bool:
     return bool(connection.exec_driver_sql("PRAGMA foreign_keys").scalar())
 
 
-engine = configure_sqlite(
-    create_engine(
-        DATABASE_URL,
-        connect_args={"check_same_thread": False},
-    )
-)
+def build_engine(url: str) -> Engine:
+    """Create the engine, applying only the options the backend needs.
+
+    check_same_thread=False is required for SQLite because the monitoring
+    scheduler runs on a different thread from the request handlers and the
+    driver otherwise refuses to reuse a connection across threads. It is a
+    SQLite-only argument: passing it to PostgreSQL raises a TypeError, which
+    is why it is applied conditionally rather than unconditionally with a
+    comment saying to remove it later.
+    """
+    if url.startswith("sqlite"):
+        return configure_sqlite(
+            create_engine(url, connect_args={"check_same_thread": False})
+        )
+
+    # PostgreSQL enforces foreign keys unconditionally, so no pragma is
+    # needed, and pre_ping recovers a connection the server has closed.
+    return create_engine(url, pool_pre_ping=True)
+
+
+engine = build_engine(DATABASE_URL)
 
 # autoflush=False keeps SQLAlchemy from writing pending changes implicitly
 # whenever a query runs; writes should happen where commit() is called.
