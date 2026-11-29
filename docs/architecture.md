@@ -274,6 +274,83 @@ runs. A short baseline of checks from *before* the incident is included,
 because latency rising beforehand is what distinguishes a saturated service
 from one flatly rejecting requests, and without it that signal is invisible.
 
+
+## Alerting
+
+Incidents used to be recorded and never announced, which made APIWatch a
+dashboard somebody had to remember to check.
+
+### Transitions, not states
+
+Alerts fire on exactly two events: an incident opening and an incident
+resolving. Never on "still open". A tool that reports an ongoing outage every
+minute trains its readers to filter it, and a filtered alert is worse than no
+alert because it still reads as coverage. The enqueue call therefore sits on
+the branch of `open_or_update` that *creates* an incident, not the branch that
+updates one - verified by a test that drives ten consecutive failures and
+asserts exactly one alert.
+
+The recovery alert matters as much as the outage alert: an unclosed alert
+leaves people assuming something is still broken.
+
+### A queue, not a POST
+
+The obvious implementation posts the webhook where the incident is created. It
+fails in three ways, each of them specifically during an outage:
+
+1. A slow or hanging receiver would delay the transaction that records a
+   check, so one unreachable chat service would degrade the monitoring it was
+   meant to report on.
+2. A failed POST would be lost, leaving an incident that nobody was told
+   about and no record anywhere that a notification was owed. The dashboard
+   would look correct.
+3. A crash between committing the incident and sending would leave no trace.
+
+Instead, `enqueue` writes a `notifications` row inside the caller's
+transaction, and a separate scheduler job delivers due rows. The alert cannot
+be lost, delivery is off the monitoring path, failures retry with backoff
+(2s, 10s, 60s, 5m), and an exhausted notification is kept rather than deleted
+so that "what did we miss?" has an answer.
+
+The payload is frozen at enqueue time, not rebuilt at delivery. An "opened"
+alert that sat in a queue while the incident recovered must not deliver a
+message claiming the service is still down.
+
+### Permanent failures are not retried
+
+A 4xx other than 408 or 429 means the receiver rejected the request itself, so
+attempts are exhausted immediately with an error naming the status. Spending
+four retries to confirm a misconfigured URL delays the real diagnosis and
+hides it behind "pending".
+
+### The SSRF asymmetry, stated deliberately
+
+`url_policy.py` refuses private and link-local destinations for monitored
+endpoints, because those URLs arrive from the API and are untrusted. The
+webhook URL arrives from the environment, set by whoever runs the process, and
+an internal relay on a private address is a legitimate target. So the guard is
+**not** applied to it.
+
+This is a decision, not an omission, and there is a test pinning it so a later
+change cannot quietly "fix" it into uselessness. What is enforced instead: the
+URL must parse, must be http or https, and is validated at startup rather than
+at delivery - a typo should be a message on a calm day, not silence during an
+outage.
+
+### Visible failure
+
+`GET /api/health` reports the undelivered count. A webhook that stopped working
+would otherwise look exactly like a quiet week, and that is the one failure
+mode this feature cannot be allowed to have. The count is a number, not a
+list, because the route is unauthenticated.
+
+### Not built
+
+No grouping, no escalation, no on-call schedules, no suppression windows, no
+digest mode, no delivery to more than one destination. Each is a real feature
+of a real alerting system; what exists here is the thing whose absence made
+everything else incomplete.
+
 ## Known gaps
 
 - Diagnosis quality is unmeasured. There is no eval set, so there is no

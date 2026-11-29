@@ -3,11 +3,13 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.orm import Session
 
+from . import alerting
 from .config import settings
-from .db import Base, engine
+from .db import Base, engine, get_db
 from .routers import analytics, auth, endpoints, incidents
 from .security import check_configuration
 from .scheduler import create_scheduler
@@ -34,6 +36,7 @@ async def lifespan(app: FastAPI):
     # Before anything else: an instance that cannot authenticate must
     # not come up and start serving requests.
     check_configuration()
+    alerting.check_configuration()
 
     Base.metadata.create_all(bind=engine)
 
@@ -80,6 +83,28 @@ app.include_router(incidents.router)
 
 
 @app.get("/api/health", tags=["system"])
-def health():
-    """Liveness check for the monitoring platform itself."""
-    return {"status": "ok", "service": settings.app_name}
+def health(db: Session = Depends(get_db)):
+    """Liveness check for the monitoring platform itself.
+
+    Reports the alert backlog, because the one failure this tool must not have
+    is a silent one. A webhook that stopped working would otherwise look
+    exactly like a quiet week: no alerts arriving, nothing wrong on the
+    dashboard. A backlog that only grows is the signal that something is
+    wrong with the alerting itself.
+
+    Deliberately says nothing about which endpoints are watched or how they
+    are doing. This route is unauthenticated so that uptime checks can call
+    it, and it reports only facts an unauthenticated caller could already
+    determine by connecting.
+    """
+    body = {"status": "ok", "service": settings.app_name}
+
+    if settings.alerts_enabled:
+        body["alerts"] = {
+            "enabled": True,
+            "undelivered": alerting.undelivered_count(db),
+        }
+    else:
+        body["alerts"] = {"enabled": False}
+
+    return body

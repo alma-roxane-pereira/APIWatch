@@ -116,3 +116,63 @@ def test_response_time_exactly_at_threshold_is_operational():
         latency_threshold_ms=1000,
     )
     assert result == HealthStatus.OPERATIONAL
+
+
+class TestHealthReportsTheAlertBacklog:
+    """A webhook that stopped working must not look like a quiet week.
+
+    This is the only outward signal that alerting itself is broken, so it is
+    worth a test rather than trusting that the field is there.
+    """
+
+    def test_reports_alerting_disabled_by_default(self, anonymous_client):
+        body = anonymous_client.get("/api/health").json()
+        assert body["alerts"] == {"enabled": False}
+
+    def test_reports_the_backlog_when_enabled(
+        self, anonymous_client, db_session, monkeypatch
+    ):
+        from app import alerting
+        from app.config import settings
+        from app.models import Endpoint, Incident
+        from datetime import timedelta
+        from .conftest import REFERENCE_NOW as NOW
+
+        monkeypatch.setattr(settings, "alerts_enabled", True)
+        monkeypatch.setattr(settings, "alert_webhook_url", "https://hooks.example.com/x")
+
+        endpoint = Endpoint(name="E", url="https://api.example.com/x")
+        db_session.add(endpoint)
+        db_session.commit()
+        incident = Incident(
+            endpoint_id=endpoint.id,
+            title="t",
+            started_at=NOW - timedelta(minutes=2),
+            last_failure_at=NOW,
+            failure_count=3,
+        )
+        db_session.add(incident)
+        db_session.commit()
+
+        from app.models import AlertEvent
+
+        for _ in range(2):
+            alerting.enqueue(db_session, incident, endpoint, AlertEvent.OPENED)
+        db_session.commit()
+
+        body = anonymous_client.get("/api/health").json()
+        assert body["alerts"]["enabled"] is True
+        assert body["alerts"]["undelivered"] == 2
+
+    def test_still_reveals_nothing_about_the_monitored_endpoints(
+        self, anonymous_client, monkeypatch
+    ):
+        """The route is unauthenticated; the backlog is a count, not a list."""
+        from app.config import settings
+
+        monkeypatch.setattr(settings, "alerts_enabled", True)
+        monkeypatch.setattr(settings, "alert_webhook_url", "https://hooks.example.com/x")
+
+        text = anonymous_client.get("/api/health").text.lower()
+        for leak in ("endpoint", "incident", "http", "error"):
+            assert leak not in text

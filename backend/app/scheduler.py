@@ -28,6 +28,7 @@ import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy import select
 
+from . import alerting
 from .config import settings
 from .db import SessionLocal
 from .models import Endpoint, utcnow
@@ -42,6 +43,7 @@ from .monitoring import (
 logger = logging.getLogger(__name__)
 
 JOB_ID = "monitor_due_endpoints"
+ALERT_JOB_ID = "deliver_alerts"
 PURGE_JOB_ID = "purge_old_results"
 
 
@@ -192,6 +194,52 @@ def _purge_in_session() -> int:
         db.close()
 
 
+
+async def _alert_tick() -> None:
+    """Deliver queued alerts.
+
+    A separate job from the monitoring pass on purpose. If delivery ran inside
+    that pass, an unreachable webhook would add its timeout to every tick and
+    slow the checks down - alerting degrading monitoring is the one thing
+    app/alerting.py exists to prevent.
+
+    The HTTP client is created per pass rather than shared with the monitoring
+    client, so a webhook holding a connection open cannot consume the pool the
+    checks need.
+    """
+    if not settings.alerts_enabled:
+        return
+
+    try:
+        async with httpx.AsyncClient(follow_redirects=False) as client:
+            delivered, failed = await _deliver(client)
+
+        if delivered or failed:
+            logger.info(
+                "Alert delivery pass: %d delivered, %d still pending.",
+                delivered,
+                failed,
+            )
+    except Exception:
+        # Never propagate: a raising job would be removed by APScheduler and
+        # alerting would stop silently for the life of the process.
+        logger.exception("The alert delivery pass failed; monitoring continues.")
+
+
+async def _deliver(client: httpx.AsyncClient) -> tuple[int, int]:
+    """Run one delivery pass against a short-lived session.
+
+    The session is synchronous, so it is opened and closed here rather than
+    held across awaits; the HTTP work inside deliver_pending is what actually
+    needs the event loop.
+    """
+    db = SessionLocal()
+    try:
+        return await alerting.deliver_pending(db, client)
+    finally:
+        db.close()
+
+
 def create_scheduler() -> AsyncIOScheduler:
     """Build the scheduler without starting it."""
     scheduler = AsyncIOScheduler(timezone="UTC")
@@ -210,6 +258,16 @@ def create_scheduler() -> AsyncIOScheduler:
         # Tolerance for a pass that starts late under load.
         misfire_grace_time=settings.scheduler_tick_seconds,
     )
+
+    if settings.alerts_enabled:
+        scheduler.add_job(
+            _alert_tick,
+            trigger="interval",
+            seconds=settings.alert_tick_seconds,
+            id=ALERT_JOB_ID,
+            max_instances=1,
+            coalesce=True,
+        )
 
     if settings.retention_days > 0:
         scheduler.add_job(

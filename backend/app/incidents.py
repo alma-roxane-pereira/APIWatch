@@ -36,8 +36,10 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from . import alerting
 from .config import settings
 from .models import (
+    AlertEvent,
     Endpoint,
     ErrorType,
     HealthStatus,
@@ -197,6 +199,13 @@ def open_or_update(
         len(run),
         incident.title,
     )
+
+    # Queued in this transaction, so the incident and the obligation to
+    # announce it are committed together. Only on the branch that creates one:
+    # the branch above updates an incident already open, and re-announcing it
+    # on every subsequent failed check is how alerting gets muted.
+    alerting.enqueue(db, incident, endpoint, AlertEvent.OPENED, now=now)
+
     return incident
 
 
@@ -229,6 +238,13 @@ def resolve(
         endpoint.id,
         incident.duration_seconds or 0,
     )
+
+    # The recovery alert matters as much as the outage one: an unclosed alert
+    # leaves people assuming something is still broken.
+    alerting.enqueue(
+        db, incident, endpoint, AlertEvent.RESOLVED, now=incident.resolved_at
+    )
+
     return incident
 
 

@@ -35,6 +35,18 @@ sanitised, query strings redacted, error details truncated, and timestamps sent
 as offsets rather than wall-clock times. Request headers and bodies are never
 included, because those are where credentials live.
 
+**Alerting.** An incident opening or resolving posts a webhook — Slack,
+Discord, Teams or your own receiver, since the payload carries a `text` field
+beside its structured fields. Alerts fire on those two transitions only, never
+on "still down", because an alert that repeats is an alert people mute.
+
+Each alert is written to the database in the same transaction as the incident
+and delivered by a background job with bounded retries. So a webhook that is
+down does not lose alerts, a webhook that is misconfigured leaves a record of
+exactly what nobody was told, and a webhook that hangs cannot slow the checks.
+The health endpoint reports the undelivered count, because the one failure a
+monitoring tool must not have is a silent one.
+
 **Hardening.** A single operator account with a bcrypt-hashed password and
 signed tokens. An SSRF guard that refuses private and link-local destinations.
 Rate limits on the two routes that cost something to call. A retention policy
@@ -86,7 +98,7 @@ without authentication on a machine only you can reach, set
 cd backend && pytest
 ```
 
-394 tests, about 14 seconds. They run against an in-memory SQLite database and
+434 tests, about 14 seconds. They run against an in-memory SQLite database and
 a mock HTTP transport, so no network access and no real waiting.
 
 Every test runs through real authentication: the shared client holds a token
@@ -117,16 +129,17 @@ backend/
     url_policy.py    The SSRF guard
     security.py      Password hashing, tokens, the auth dependency
     rate_limit.py    Limits on the two expensive routes
+    alerting.py      Queueing and delivering incident alerts
     routers/         HTTP layer only
-  tests/             394 tests
+  tests/             434 tests
 frontend/src/
   App.tsx            Composition and data loading
   api.ts             The only module that knows the backend exists
   components/        Dashboard, incident list and detail, diagnosis, login
 docs/
   architecture.md    How it fits together, and what is missing
-  bug-journal.md     16 defects, each with its root cause
-  code-review-log.md 14 review findings, including the ones I caused
+  bug-journal.md     17 defects, each with its root cause
+  code-review-log.md 16 review findings, including the ones I caused
   qa-report.md       Test strategy, what is verified, what is not
 ```
 
@@ -193,6 +206,9 @@ Listed here rather than discovered later. The fuller list is in
   usefulness of the answers is not, and would need a labelled set of real
   incidents.
 - **No spend cap.** The rate limit bounds calls per hour, not dollars per month.
+- **Alerting has no grouping, escalation, on-call schedule or suppression
+  window.** It sends a message when the state changes. Each of those is a real
+  feature of a real alerting system and each is a project of its own.
 - **One account.** Deliberate, but it means no audit trail of who did what.
 - **The rate limiter and the scheduler both assume one process.**
 - **The PostgreSQL path is written but unexercised** — no driver is installed in

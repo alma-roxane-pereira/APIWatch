@@ -247,6 +247,12 @@ class Incident(Base):
 
     endpoint: Mapped["Endpoint"] = relationship(back_populates="incidents")
 
+    notifications: Mapped[list["Notification"]] = relationship(
+        back_populates="incident",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
     diagnoses: Mapped[list["Diagnosis"]] = relationship(
         back_populates="incident",
         cascade="all, delete-orphan",
@@ -338,4 +344,106 @@ class Diagnosis(Base):
         return (
             f"<Diagnosis id={self.id} incident_id={self.incident_id} "
             f"category={self.category!r} confidence={self.confidence!r}>"
+        )
+
+
+class AlertEvent:
+    """The incident transitions worth telling somebody about.
+
+    Only transitions, never states. A tool that alerts on "this incident is
+    still open" every minute is a tool whose alerts get muted, and a muted
+    alert is worse than none because it reads as coverage.
+    """
+
+    OPENED = "incident_opened"
+    RESOLVED = "incident_resolved"
+
+    ALL = (OPENED, RESOLVED)
+
+
+class DeliveryStatus:
+    """Where a notification is in its delivery life."""
+
+    PENDING = "pending"
+    SENT = "sent"
+    # Attempts exhausted. Kept rather than deleted, so a webhook that was
+    # misconfigured for a day leaves evidence of exactly what was missed.
+    FAILED = "failed"
+
+    ALL = (PENDING, SENT, FAILED)
+
+
+class Notification(Base):
+    """One alert, queued for delivery and kept afterwards.
+
+    **Why this is a table and not an HTTP call at the point of the event.**
+
+    The obvious implementation is to POST the webhook from inside
+    `open_or_update`. It is also wrong in three ways that matter precisely
+    when alerting matters most - during an outage:
+
+    1. The webhook is a network call. Making it inside the transaction that
+       records a check means a slow or hanging receiver delays monitoring, so
+       one unreachable chat service degrades the thing it was meant to watch.
+    2. A failed POST would be lost. The incident would exist with nobody
+       informed, and nothing anywhere would record that an alert had been
+       missed - the worst possible outcome for a monitoring tool, because the
+       dashboard would look correct.
+    3. A crash between committing the incident and sending the alert leaves no
+       trace of what was owed.
+
+    Writing a row in the same transaction as the incident fixes all three. The
+    alert cannot be lost, delivery happens off the monitoring path, a failure
+    is retried, and an exhausted notification stays as a record of what nobody
+    was told.
+
+    The payload is frozen at enqueue time rather than rebuilt at delivery
+    time. An alert should describe the incident as it was when it fired; an
+    incident that was resolved while its "opened" alert sat in the queue must
+    not deliver a message claiming it is still down.
+    """
+
+    __tablename__ = "notifications"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    incident_id: Mapped[int] = mapped_column(
+        ForeignKey("incidents.id", ondelete="CASCADE"), index=True
+    )
+
+    event: Mapped[str] = mapped_column(String(32))
+
+    # The exact body that will be sent, built when the event happened.
+    payload: Mapped[dict] = mapped_column(JSON)
+
+    status: Mapped[str] = mapped_column(
+        String(16), default=DeliveryStatus.PENDING, index=True
+    )
+
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+
+    # Why the last attempt failed, for an operator debugging a silent webhook.
+    # Truncated, because a receiver can return an arbitrarily long error page.
+    last_error: Mapped[str | None] = mapped_column(String(500), default=None)
+
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
+
+    # When this becomes eligible for another attempt. Stored rather than
+    # computed from attempts and created_at, so the backoff schedule can
+    # change without retroactively altering when queued rows retry.
+    next_attempt_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
+
+    delivered_at: Mapped[datetime | None] = mapped_column(UtcDateTime, default=None)
+
+    incident: Mapped["Incident"] = relationship(back_populates="notifications")
+
+    __table_args__ = (
+        # The delivery query is "pending, due now, oldest first" on every tick.
+        Index("ix_notifications_due", "status", "next_attempt_at"),
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<Notification id={self.id} event={self.event!r} "
+            f"status={self.status!r} attempts={self.attempts}>"
         )

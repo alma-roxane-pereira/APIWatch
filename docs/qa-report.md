@@ -4,7 +4,7 @@ What is tested, how, and where the coverage is thin. Written to be useful to
 somebody deciding whether to trust this code, which means the gaps matter more
 than the totals.
 
-**Status as of day 7:** 394 tests, all passing, 14 seconds.
+**Status:** 434 tests, all passing, about 14 seconds.
 
 ---
 
@@ -53,6 +53,11 @@ breaking the code deliberately and confirming the suite noticed:
 | Raise the evidence detail truncation limit | 4 |
 | Shift the incident start to the last failure instead of the first | 6 |
 | Open an incident at 1 failure instead of the threshold | 5 |
+| Alert on every failed check, not only the transition | 2 |
+| Narrow the catch-all so a delivery error escapes into the scheduler | 1 |
+| Send a rebuilt payload instead of the frozen one | 1 |
+| Deliver notifications regardless of their status | 1 |
+| Skip `sanitize_url` in the alert payload | 1 |
 
 Every row above was re-run against the final code before publishing it, which corrected three counts carried over from earlier in the week. A QA report with stale numbers is the same class of problem as BUG-010: an instrument that argues everything is fine.
 
@@ -95,6 +100,7 @@ and it catches it by measurement rather than by inspection.
 | Endpoints CRUD | 16 | **High** | Validation bounds, not-found, cascade delete. |
 | Rate limiting | 14 | **Medium-high** | Includes a 100-thread concurrency test proving the lock holds. Window expiry is tested with a zero-length window rather than by waiting. |
 | Retention | 9 | **High** | Boundary, disabled case, and that incidents survive. |
+| Alerting | 40 | **High** | Mutation-tested five ways, including that a delivery error cannot escape into the scheduler. Verified live against a real receiver, including killing it mid-outage. |
 | Scheduler | 8 | **Medium** | Job registration and overlap prevention. Long-running drift is not tested. |
 | Config completeness | 4 | **High** | Asserts `.env.example` documents every setting the code reads, and no secret is committed to it. |
 | Database integrity | 5 | **High** | The BUG-007 regression tests. |
@@ -119,6 +125,13 @@ checked against a live server with a real database:
 | Diagnosis without a credential | `503`, reason `no_credentials`, `is_retryable: false`, server stayed healthy |
 | TypeScript interfaces vs live payloads | Exact field match |
 | API enums vs TypeScript unions | Exact match, via shared `Literal` aliases |
+| Alert delivered end to end | Real HTTP POST to a local receiver; payload inspected as a receiver sees it |
+| No re-alerting | Six consecutive failures produced exactly one `incident_opened` |
+| Recovery alert | `incident_resolved` with a 47-second duration, described in seconds not "1 minutes" |
+| **A dead webhook cannot break monitoring** | Receiver killed mid-outage: checks kept returning 201, API stayed healthy, zero tracebacks |
+| Retry and recovery | Backoff observed at 2s then 10s; the queued alert delivered when the receiver returned |
+| Backlog visibility | `/api/health` reported `undelivered: 1` while the webhook was down, `0` after |
+| Cascade reaches notifications | Deleting the endpoint left 0 orphaned notification rows |
 | Zero tracebacks in the server log | Confirmed after every run above |
 
 ### Not verified
@@ -142,7 +155,7 @@ checked against a live server with a real database:
 
 ## 4. Defect statistics
 
-16 bugs recorded ([bug journal](bug-journal.md)), 14 review findings
+17 bugs recorded ([bug journal](bug-journal.md)), 16 review findings
 ([review log](code-review-log.md)).
 
 ### Where the bugs came from
@@ -174,7 +187,7 @@ clock in one test file; BUG-012 was the same bug in a different file three days
 later. The fix that finally held was moving the anchor into `conftest.py` with
 the reasoning attached, so the next person does not have to rediscover why.
 
-**Five of fourteen review findings were problems I introduced myself**, including
+**Seven of 16 review findings were problems I introduced myself**, including
 one — a function written purely to justify an unused import — that no reviewer
 would have had reason to question. Self-review caught these; the tests did not,
 because each was invisible to them. REVIEW-007 is the sharpest: a CSS custom
@@ -197,20 +210,24 @@ coverage. Type-checking catches shape errors; it does not catch a component
 that renders the wrong thing. REVIEW-007 is the proof: a styling bug that
 passed both the compiler and the build.
 
-**3. No spend cap on diagnosis.** The rate limit bounds calls per hour; nothing
+**3. Alerting goes to exactly one destination, with no grouping or
+escalation.** It sends a message when the state changes, which is the part
+whose absence made the rest incomplete. A real on-call setup needs more.
+
+**4. No spend cap on diagnosis.** The rate limit bounds calls per hour; nothing
 bounds cost per month. A forgotten loop over many incidents is affordable but
 not free.
 
-**4. Single-process assumptions in two places.** The rate limiter's counters and
+**5. Single-process assumptions in two places.** The rate limiter's counters and
 the scheduler's overlap prevention both assume one process. Documented in both
 modules, but a second worker would silently double the effective rate limit and
 run every check twice.
 
-**5. No test for long-running scheduler behaviour.** Jobs are tested for
+**6. No test for long-running scheduler behaviour.** Jobs are tested for
 registration and overlap. Clock drift, a missed window, or a job that hangs
 past its interval are not.
 
-**6. Retention has never run on a large table.** It is tested for correctness on
+**7. Retention has never run on a large table.** It is tested for correctness on
 a handful of rows. Whether deleting a month of rows from SQLite blocks long
 enough to matter is unmeasured.
 

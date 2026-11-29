@@ -243,3 +243,43 @@ accepted into the project, with the reasoning behind each decision.
 - **Lesson:** patch scripts should assert on exact text and fail when it is
   absent. Pattern matching over source structure trades a small amount of
   typing for a failure mode that is hard to notice.
+
+### REVIEW-015 - a dead conditional left in the alert delivery job
+
+- **Context:** writing the scheduler job for alert delivery, while deciding
+  whether the database work needed `asyncio.to_thread`.
+- **Finding:** I left the decision in the source as
+  `await asyncio.to_thread(_deliver_in_session_sync, client) if False else
+  await _deliver(client)` - an expression with a constant condition, one dead
+  branch, and a call to a function that does not exist. It would have run
+  correctly forever, because `if False` always takes the live branch.
+- **Why it would have survived review and testing:** the tests pass, the
+  behaviour is right, and the dead branch cannot execute. Nothing would ever
+  fail. A reader would have had to work out what `_deliver_in_session_sync`
+  was, discover it does not exist, and then establish that it never runs.
+- **Change:** reduced to `delivered, failed = await _deliver(client)`.
+- **Lesson:** this is the second instance of the same fault - REVIEW-010 was a
+  function written purely to justify an unused import. Both are thinking left
+  in the file after the thinking finished. The pattern to watch for is a
+  construct whose only purpose is to record a decision I had already made;
+  the decision belongs in the commit message or a comment, not in an
+  expression the interpreter has to evaluate.
+
+### REVIEW-016 - the settings-completeness test earned its place immediately
+
+- **Context:** `tests/test_config_documented.py` was added on day 7 to assert
+  that `.env.example` documents every setting the code reads.
+- **Finding:** the first full suite run after adding the five alerting
+  settings failed on that test, naming all five. It was the only failure.
+- **Why this is worth logging as a review finding rather than a passing
+  success:** the test was written because twelve settings had already drifted
+  undocumented, and the honest question about such a test is whether it will
+  ever fire again or just sit there. It fired on the very next feature, before
+  the feature was committed, which is the whole value - the alternative is
+  somebody discovering months later that `ALERT_MAX_ATTEMPTS` exists.
+- **Change:** none to the test. The five settings were documented, with the
+  reasoning for the SSRF asymmetry included, because a reader who notices that
+  one URL skips the guard deserves to find out why in the same file.
+- **Lesson:** a test that asserts a document matches the code pays for itself
+  the first time somebody adds a feature in a hurry. It is also the cheapest
+  kind of test to write, which makes the ratio hard to beat.

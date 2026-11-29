@@ -78,6 +78,33 @@ class Settings(BaseSettings):
     # large reduction in noise.
     incident_failure_threshold: int = 3
 
+    # --- Alerting ---------------------------------------------------------
+    #
+    # Without this, APIWatch records outages and tells nobody, which makes it
+    # a dashboard somebody has to remember to look at.
+    #
+    # The webhook URL is operator-supplied through the environment, so the
+    # SSRF guard that protects monitored endpoints is deliberately not applied
+    # to it - an internal relay on a private address is a legitimate target.
+    # See app/alerting.py.
+
+    alerts_enabled: bool = False
+
+    # Anything that accepts a JSON POST: a Slack, Discord or Teams incoming
+    # webhook, or your own receiver. The payload carries a `text` field for
+    # chat clients and structured fields beside it.
+    alert_webhook_url: str = ""
+
+    alert_timeout_seconds: float = 10.0
+
+    # Attempts per alert before giving up. The row is kept either way, so a
+    # misconfigured webhook leaves a record of what nobody was told.
+    alert_max_attempts: int = 5
+
+    # How often the delivery job runs. Low, because an alert's value decays
+    # fast; it is a cheap query that usually finds nothing.
+    alert_tick_seconds: int = 15
+
     # --- Rate limits ------------------------------------------------------
     #
     # Only the two expensive routes are limited. Counters are per process, so
