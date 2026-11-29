@@ -143,3 +143,89 @@ class MonitoringResultRead(BaseModel):
     error_type: str | None
     error_detail: str | None
     checked_at: datetime
+
+
+class TrendPointRead(BaseModel):
+    """One bucket of a response-time series.
+
+    average_ms is null for a bucket in which nothing answered. That is
+    reported rather than omitted so a chart can draw a gap instead of
+    interpolating across a period when monitoring produced no data.
+    """
+
+    start: datetime
+    end: datetime
+    checks: int
+    average_ms: float | None
+    failures: int
+
+
+class DegradationSignalRead(BaseModel):
+    """A comparison of recent response times against an earlier baseline."""
+
+    baseline_average_ms: float | None
+    recent_average_ms: float | None
+    change_percent: float | None
+    is_degrading: bool
+    # Carries why the verdict is what it is, including when there were too few
+    # samples to judge. A boolean on its own invites the reader to guess.
+    reason: str
+
+
+class LatencyFields(BaseModel):
+    """Response-time figures shared by the overview and per-endpoint views.
+
+    Derived only from checks that produced an HTTP response: a timeout's
+    duration reflects the configured timeout, not the service's speed.
+    """
+
+    average_response_ms: float | None
+    minimum_response_ms: float | None
+    maximum_response_ms: float | None
+    latency_samples: int
+
+
+class UptimeFields(BaseModel):
+    """Availability figures.
+
+    A degraded check counts as up: the endpoint answered correctly, only
+    slowly. uptime_percent is null when nothing has been checked, because an
+    endpoint with no history has unknown availability rather than perfect
+    availability.
+    """
+
+    total_checks: int
+    up_checks: int
+    down_checks: int
+    uptime_percent: float | None
+
+
+class SlowestEndpointRead(BaseModel):
+    endpoint_id: int
+    name: str
+    average_response_ms: float
+
+
+class OverviewRead(LatencyFields, UptimeFields):
+    """Platform-wide dashboard figures."""
+
+    total_endpoints: int
+    active_endpoints: int
+    status_counts: dict[str, int]
+    error_counts: dict[str, int]
+    window_hours: int
+    slowest_endpoints: list[SlowestEndpointRead]
+
+
+class EndpointAnalyticsRead(LatencyFields, UptimeFields):
+    """Dashboard figures for a single endpoint."""
+
+    endpoint_id: int
+    name: str
+    url: str
+    last_status: str
+    error_counts: dict[str, int]
+    consecutive_failures: int
+    window_hours: int
+    trend: list[TrendPointRead]
+    degradation: DegradationSignalRead
