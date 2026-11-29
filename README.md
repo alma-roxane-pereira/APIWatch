@@ -2,8 +2,7 @@
 
 Monitors HTTP endpoints, groups their failures into incidents, and explains
 those incidents in plain language.
-
-Built in seven days as a portfolio project. The working software is the point,
+The working software is the point,
 but so are two documents that usually never get written down:
 [a bug journal](docs/bug-journal.md) recording every defect found during the
 build and what caused it, and [a code review log](docs/code-review-log.md)
